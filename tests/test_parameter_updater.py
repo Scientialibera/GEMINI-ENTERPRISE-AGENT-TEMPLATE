@@ -14,7 +14,7 @@ TARGET = "basic-assistant-config"
 OWN = "parameter-updater-config"
 LIVE = {
     "config_revision": "bootstrap-v1",
-    "model": "gemini-3.7-flash",
+    "model": "gemini-4-hydrogen",
     "instruction": "Line one.\nLine two.",
     "log_level": "INFO",
 }
@@ -88,7 +88,7 @@ def test_preview_publishes_nothing_and_apply_publishes_exactly_the_preview(tools
 
     assert preview["status"] == "awaiting_confirmation"
     assert preview["changes"] == [
-        {"field": "model", "before": "gemini-3.7-flash", "after": "gemini-3.7-pro"}
+        {"field": "model", "before": "gemini-4-hydrogen", "after": "gemini-3.7-pro"}
     ]
     assert fake.created == []
 

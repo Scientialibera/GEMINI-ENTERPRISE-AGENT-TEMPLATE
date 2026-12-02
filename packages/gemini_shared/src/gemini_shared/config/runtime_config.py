@@ -28,6 +28,15 @@ BIGQUERY_QUERY_ROW_LIMIT_ENV = "BIGQUERY_QUERY_ROW_LIMIT"
 TOOL_CALL_LOGGING_ENV = "TOOL_CALL_LOGGING"
 STAGE_INSTRUCTIONS_ENV = "STAGE_INSTRUCTIONS"
 MANAGED_PROJECT_ENV = "MANAGED_PROJECT"
+THINKING_LEVEL_ENV = "THINKING_LEVEL"
+TEMPERATURE_ENV = "TEMPERATURE"
+
+# Reasoning depth for every model call. Unset leaves the model's own default,
+# which on Gemini 4 models is the main lever on cost, latency and answer
+# quality. These are the levels the installed google-genai SDK accepts.
+THINKING_LEVELS = ("minimal", "low", "medium", "high")
+MIN_TEMPERATURE = 0.0
+MAX_TEMPERATURE = 2.0
 
 # How much of a tool call reaches the logs. ADK logs nothing naming a called
 # tool, so without this the call sequence is invisible. "full" records the
@@ -86,6 +95,11 @@ class RuntimeConfig(BaseModel):
         default=DEFAULT_COMPACTION_THRESHOLD, ge=1000, le=1_000_000
     )
     tool_call_logging: str = Field(default=DEFAULT_TOOL_CALL_LOGGING, min_length=1)
+    # Generation settings applied to every model call, including workflow
+    # stages. None keeps the model's default, so a parameter that predates
+    # these fields behaves exactly as before.
+    thinking_level: str | None = None
+    temperature: float | None = Field(default=None, ge=MIN_TEMPERATURE, le=MAX_TEMPERATURE)
     # The project whose runtime parameters the Parameter Updater inspects and
     # edits. Empty means the project it is deployed in. Live rather than baked
     # in, so pointing it elsewhere is a publish, not a redeploy; the identity
@@ -116,6 +130,17 @@ class RuntimeConfig(BaseModel):
             raise ValueError(
                 f"tool_call_logging must be one of: {', '.join(TOOL_CALL_LOGGING_LEVELS)}."
             )
+        return value
+
+    @field_validator("thinking_level")
+    @classmethod
+    def validate_thinking_level(cls, value: str | None) -> str | None:
+        # Reject a typo at load: an unknown level would fail every model call.
+        if value is None:
+            return None
+        value = value.strip().lower()
+        if value not in THINKING_LEVELS:
+            raise ValueError(f"thinking_level must be one of: {', '.join(THINKING_LEVELS)}.")
         return value
 
 
@@ -158,6 +183,8 @@ def _local_payload() -> dict[str, object]:
         ),
         "tool_call_logging": os.getenv(TOOL_CALL_LOGGING_ENV, DEFAULT_TOOL_CALL_LOGGING).strip()
         or DEFAULT_TOOL_CALL_LOGGING,
+        "thinking_level": os.getenv(THINKING_LEVEL_ENV, "").strip() or None,
+        "temperature": os.getenv(TEMPERATURE_ENV, "").strip() or None,
         "managed_project": os.getenv(MANAGED_PROJECT_ENV, "").strip() or None,
     }
 

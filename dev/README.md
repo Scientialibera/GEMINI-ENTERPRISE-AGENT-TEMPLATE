@@ -18,7 +18,9 @@ Every script takes `--agent <name>`, and a workflow is named the same way: the r
 holds agents and workflows together, because they deploy identically. `source_root` on
 the spec also selects native workflow registration for workflow entries.
 
-The local runner reads dev/.env.local; remote commands read dev/.env.dev.
+The local runner reads dev/.env.local. Remote commands read dev/.env.<env>, where the
+environment comes from `--env` or `DEPLOY_TARGET` and defaults to dev. See
+[release to qa and prod](../README.md#release-to-qa-and-prod).
 Workflow registration automatically creates an ADK backend with a `Backend` suffix
 and a native wrapper under the original name. Both remain available. See the
 [native workflow guide](../docs/native-workflows.md) for migration and validation.
@@ -33,6 +35,7 @@ it calls, each also runnable on its own.
 
 ~~~text
 dev/
+  run.py               check, release and smoke-test every agent in one command
   release_dev.py       preflight, package, deploy or update, IAM, then register
   run_local.py         run one agent on the workstation, no deployment
   registry.py          agent and workflow metadata
@@ -42,10 +45,12 @@ dev/
   register/            publish a runtime into a Gemini Enterprise app
   config/              environment parsing and project preflight
   fixtures/            optional sample data for a dev sandbox
+  verify/              read-only preflight checks and post-release smoke tests
 ~~~
 
 | Script | Purpose |
 |---|---|
+| run.py | Check, release and smoke-test every entry, or the ones named, in one environment. |
 | release_dev.py | Run preflight, package, deploy or update, optional Agent Identity IAM, then register. |
 | run_local.py | Run one agent or workflow against real APIs using workstation credentials. |
 | deploy/package_agent.py | Build an archive with one entry point and the packages it imports. |
@@ -79,6 +84,9 @@ publishing into an app.
 | config/environment.py | Boolean and placeholder parsing. |
 | config/bootstrap.py | Authentication, project, API, bucket and parameter checks. |
 | fixtures/bigquery_fixture.py | Sample dataset creation, schema validation and seeding. |
+| verify/preflight.py | Read-only project and per-agent checks, including OAuth clients and secrets. |
+| verify/smoke.py | Send each deployed runtime one question and require a text answer. |
+| register/oauth.py | Resolve an agent's OAuth client from settings or a downloaded client JSON. |
 
 Adding an entry to AGENTS in registry.py is what makes it visible to every script above,
 whether it is an agent or a workflow. Imports resolve against dev/, so a script in a
@@ -97,7 +105,7 @@ scripts can grant that baseline themselves; see below.
 | 2 | Gemini Enterprise app | Console | Once per project; copy its engine ID |
 | 3 | OAuth client and consent screen | Console | Once per delegated agent |
 | 4 | Project, staging bucket, optional fixture | `config/bootstrap_dev.py` | Once per developer sandbox |
-| 5 | Package, deploy, IAM, register | `release_dev.py --agent <name>` | Every release |
+| 5 | Package, deploy, IAM, register | `run.py all` or `release_dev.py --agent <name>` | Every release |
 
 This repository expects you to provision steps 2 and 3 through the console;
 the release helper does not create them. `register/register_agent.py` prints the

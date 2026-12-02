@@ -16,6 +16,7 @@ dist/
 .env.*
 !dev/.env.local.example
 !dev/.env.dev.example
+!dev/.env.shared.example
 
 .idea/
 .vscode/

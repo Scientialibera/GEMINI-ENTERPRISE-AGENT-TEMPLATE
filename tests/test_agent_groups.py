@@ -261,8 +261,10 @@ def test_group_failure_stops_release_before_packaging(monkeypatch):
     import release_dev
 
     monkeypatch.setattr(sys, "argv", ["release_dev.py", "--agent", "basic_assistant"])
-    monkeypatch.setattr(release_dev, "load_environment", lambda *a: None)
-    monkeypatch.setattr(release_dev, "require_dev_environment", lambda **kw: ("p", "us", "gs://b"))
+    monkeypatch.setattr(release_dev, "load_target_environment", lambda *a: None)
+    monkeypatch.setattr(
+        release_dev, "require_deploy_environment", lambda **kw: ("p", "us", "gs://b")
+    )
     monkeypatch.setattr(release_dev, "runtime_override", lambda *a: None)
     monkeypatch.setattr(release_dev, "ensure_dev_prerequisites", lambda *a: None)
     monkeypatch.setattr(

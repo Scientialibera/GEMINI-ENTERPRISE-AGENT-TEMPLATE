@@ -12,8 +12,8 @@ import vertexai
 # Runnable directly as well as imported by deploy/update helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config.environment import env_bool
-from config.settings import load_environment, require_dev_environment
+from config.environment import deploy_target, env_bool, is_protected_target
+from config.settings import load_target_environment, require_deploy_environment
 from deploy.state import RuntimeResource, load_resource_name
 from gcp import project_number as _project_number
 from gcp import run_gcloud as _run_gcloud
@@ -232,6 +232,11 @@ def ensure_baseline_roles(project_id: str, staging_bucket: str | None = None) ->
     """
     if not env_bool(BASELINE_ROLES_ENV, False):
         return ()
+    if is_protected_target():
+        raise SystemExit(
+            f"{BASELINE_ROLES_ENV} is for a developer sandbox only. In {deploy_target()} the "
+            "baseline Agent Identity roles come from the Terraform platform stack."
+        )
 
     bucket = (
         (staging_bucket or os.getenv("DEV_STAGING_BUCKET", "")).removeprefix("gs://").strip("/")
@@ -336,9 +341,9 @@ def main() -> None:
     args = parser.parse_args()
 
     os.chdir(ROOT)
-    load_environment(".env.dev")
+    load_target_environment()
     spec = get_agent_spec(args.agent)
-    project_id, location, _ = require_dev_environment(spec=spec)
+    project_id, location, _ = require_deploy_environment(spec=spec)
     resource_name = load_resource_name(args.agent, project_id, location)
     apply_agent_identity_iam(args.agent, project_id, resource_name, spec)
 

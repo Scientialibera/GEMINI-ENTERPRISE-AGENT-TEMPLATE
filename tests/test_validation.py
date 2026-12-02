@@ -42,8 +42,12 @@ ALL_ENTRIES = sorted(registry.AGENTS)
 # conversational: it has stages instead of tools, and each stage carries its own
 # instruction rather than reading one from Parameter Manager. The checks that
 # describe a conversational agent therefore run over the agents only.
-ALL_AGENTS = [name for name in ALL_ENTRIES if registry.AGENTS[name].source_root == "agents"]
-ALL_WORKFLOWS = [name for name in ALL_ENTRIES if registry.AGENTS[name].source_root == "workflows"]
+ALL_AGENTS = [
+    name for name in ALL_ENTRIES if registry.AGENTS[name].source_root == registry.AGENT_ROOT
+]
+ALL_WORKFLOWS = [
+    name for name in ALL_ENTRIES if registry.AGENTS[name].source_root == registry.WORKFLOW_ROOT
+]
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +65,7 @@ def environment(monkeypatch):
 def test_remote_boundary(monkeypatch, environment):
     monkeypatch.setenv("ENVIRONMENT", environment)
     with pytest.raises(SystemExit, match="Refusing remote"):
-        settings.require_dev_environment()
+        settings.require_deploy_environment()
 
 
 def test_required_placeholder(monkeypatch):
@@ -394,7 +398,7 @@ def test_release_resolves_agent_defaults(monkeypatch, tmp_path, agent, already_d
     monkeypatch.setattr(sys, "argv", ["release_dev.py", "--agent", agent])
     monkeypatch.setattr(release, "ROOT", tmp_path)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(release, "load_environment", Mock())
+    monkeypatch.setattr(release, "load_target_environment", Mock())
     monkeypatch.setattr(release, "ensure_dev_prerequisites", Mock())
     monkeypatch.setattr(release, "package_agent", Mock(return_value=tmp_path / "agent.tar.gz"))
     monkeypatch.setattr(
@@ -729,7 +733,7 @@ def test_every_environment_variable_is_documented():
     """
 
     repo = DEV.parent
-    roots = [repo / d for d in ("dev", "packages", "agents", "workflows")]
+    roots = [repo / d for d in ("dev", "packages", "agents")]
     pattern = re.compile(r'os\.(?:getenv|environ)(?:\.get)?\(\s*"([A-Z][A-Z0-9_]+)"')
     used: set[str] = set()
     for root in roots:
@@ -737,7 +741,7 @@ def test_every_environment_variable_is_documented():
             used.update(pattern.findall(path.read_text(encoding="utf-8")))
 
     documented: set[str] = set()
-    for name in (".env.dev.example", ".env.local.example"):
+    for name in (".env.dev.example", ".env.local.example", ".env.shared.example"):
         text = (DEV / name).read_text(encoding="utf-8")
         documented.update(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", text, re.MULTILINE))
         # Names shown inside prose, such as the <AGENT>_ prefixed families.

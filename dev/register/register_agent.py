@@ -14,18 +14,23 @@ import os
 import urllib.parse
 
 import requests
-from config.settings import load_environment, require_dev_environment
+from config.settings import environment_file, load_target_environment, require_deploy_environment
 from deploy.state import load_resource_name
 from gcp import project_number as _project_number
 from gemini_shared.config.bootstrap import AUTHORIZATION_ID_ENV
 from paths import ROOT
-from registry import AgentSpec, detect_delegated_auth, get_agent_spec
+from registry import WORKFLOW_ROOT, AgentSpec, detect_delegated_auth, get_agent_spec
 
 from register.access_groups import prepare_access_group
 from register.agent_sharing import check_sharing, share_agent
 from register.api_http import REQUEST_TIMEOUT_SECONDS, iter_resources
 from register.api_http import request as _request
-from register.oauth import OAUTH_CLIENTS_ENV, oauth_client_id_for
+from register.oauth import (
+    OAUTH_CLIENTS_ENV,
+    oauth_client_file_path,
+    oauth_client_id_for,
+    read_oauth_client_file,
+)
 
 DISCOVERY_ENGINE_HOST = "https://discoveryengine.googleapis.com"
 DISCOVERY_ENGINE_VERSION = "v1alpha"
@@ -95,7 +100,26 @@ def _build_agent(spec: AgentSpec, reasoning_engine: str, project_id: str) -> dic
     return agent
 
 
-def _resolve_client_secret(project_id: str, spec: AgentSpec) -> str:
+def check_client_file_redirects(agent_name: str) -> None:
+    """Refuse a downloaded client missing either Gemini Enterprise callback.
+
+    A missing callback fails only when a user first tries to sign in, long
+    after registration reported success, so it is caught here instead.
+    """
+    downloaded = read_oauth_client_file(agent_name)
+    if downloaded is None:
+        return
+    missing = [uri for uri in OAUTH_REDIRECT_URIS if uri not in downloaded.redirect_uris]
+    if missing:
+        raise SystemExit(
+            f"The OAuth client in {oauth_client_file_path(agent_name)} is missing these "
+            "authorized redirect URIs:\n"
+            + "".join(f"  {uri}\n" for uri in missing)
+            + "Add them to the client in the console, download its JSON again and rerun."
+        )
+
+
+def _resolve_client_secret(project_id: str, spec: AgentSpec, agent_name: str = "") -> str:
     """Read Secret Manager first; import an environment secret if missing."""
     secret_name = (
         os.getenv(spec.oauth_client_secret_name_env, "").strip()
@@ -122,8 +146,10 @@ def _resolve_client_secret(project_id: str, spec: AgentSpec) -> str:
         pass
 
     # Import the initial secret from the environment.
+    downloaded = read_oauth_client_file(agent_name) if agent_name else None
     supplied = (
         os.getenv(spec.oauth_client_secret_env, "").strip()
+        or (downloaded.client_secret if downloaded else "")
         or os.getenv(OAUTH_CLIENT_SECRET_ENV, "").strip()
     )
     if not supplied:
@@ -207,8 +233,9 @@ def ensure_authorization(
         print(f"AUTHORIZATION_EXISTS={authorization_id}")
         return
 
+    check_client_file_redirects(agent_name)
     client_id = oauth_client_id_for(agent_name, spec) or os.getenv(OAUTH_CLIENT_ID_ENV, "").strip()
-    client_secret = _resolve_client_secret(project_id, spec)
+    client_secret = _resolve_client_secret(project_id, spec, agent_name)
     if not client_id or not client_secret:
         raise SystemExit(
             f"{spec.display_name} needs its own OAuth client to create authorization "
@@ -222,13 +249,15 @@ def ensure_authorization(
             "The consent screen must allow the scopes this agent requests:\n"
             + "".join(f"  {scope}\n" for scope in spec.oauth_scopes)
             + "\n"
-            "Then put its id and secret in dev/.env.dev and run this again:\n"
+            "Then either save the client's downloaded JSON as\n"
+            f"  {oauth_client_file_path(agent_name).relative_to(ROOT)}\n"
+            f"or put its id and secret in dev/{environment_file()}:\n"
             f"  {OAUTH_CLIENTS_ENV}={agent_name}=<the new client id>"
             "   (comma-separated; keep any existing entries)\n"
             f"  {spec.oauth_client_secret_env}=<the new client secret>\n\n"
-            f"The secret is copied into Secret Manager as "
+            f"Run this again. The secret is copied into Secret Manager as "
             f"'{spec.default_oauth_secret_name}' on that run and read from there afterwards, so "
-            "it can then be removed from dev/.env.dev.\n"
+            "the file or setting can then be removed.\n"
         )
 
     _verify_client_credentials(client_id, client_secret, spec)
@@ -300,7 +329,7 @@ def register_agent(
     agent = _build_agent(spec, reasoning_engine, project_id)
     if access_group:
         agent["sharingConfig"] = {"scope": "RESTRICTED"}
-    is_workflow = spec.source_root == "workflows"
+    is_workflow = spec.source_root == WORKFLOW_ROOT
     if is_workflow:
         from register.native_workflow import find_backend, find_wrapper
 
@@ -361,16 +390,16 @@ def main() -> None:
     args = parser.parse_args()
 
     os.chdir(ROOT)
-    load_environment(".env.dev")
+    load_target_environment()
     # Resolve the authorization ID; registration does not read runtime settings.
     spec = get_agent_spec(args.agent)
-    project_id, location, _ = require_dev_environment(require_parameter=False, spec=spec)
+    project_id, location, _ = require_deploy_environment(require_parameter=False, spec=spec)
 
     app_id = (args.app_id or os.getenv(APP_ENGINE_ID_ENV, "")).strip()
     if not app_id:
         raise SystemExit(
-            f"Set {APP_ENGINE_ID_ENV} in dev/.env.dev or pass --app-id. This is the Gemini "
-            "Enterprise app id, not the web app client id in the console URL."
+            f"Set {APP_ENGINE_ID_ENV} in dev/{environment_file()} or pass --app-id. This is "
+            "the Gemini Enterprise app id, not the web app client id in the console URL."
         )
 
     reasoning_engine = load_resource_name(args.agent, project_id, location)
