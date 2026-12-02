@@ -422,9 +422,11 @@ def test_release_resolves_agent_defaults(monkeypatch, tmp_path, agent, already_d
     create = Mock(return_value="new-runtime")
     change = Mock(return_value="existing-runtime")
     register = Mock()
+    schedule = Mock()
     monkeypatch.setattr(deploy, "deploy_agent", create)
     monkeypatch.setattr(update, "update_agent", change)
     monkeypatch.setattr(release, "register_agent", register)
+    monkeypatch.setattr(release, "ensure_schedule", schedule)
 
     release.main()
 
@@ -436,7 +438,16 @@ def test_release_resolves_agent_defaults(monkeypatch, tmp_path, agent, already_d
     called, unused = (change, create) if already_deployed else (create, change)
     called.assert_called_once_with(agent, "test-project", "us-central1", "gs://test-bucket", spec)
     unused.assert_not_called()
-    register.assert_called_once_with(agent, "test-app", "test-project", spec, called.return_value)
+    if spec.register_in_gemini_enterprise:
+        register.assert_called_once_with(
+            agent, "test-app", "test-project", spec, called.return_value
+        )
+    else:
+        register.assert_not_called()
+    if spec.schedule is not None:
+        schedule.assert_called_once_with(spec, "test-project", "us-central1", called.return_value)
+    else:
+        schedule.assert_not_called()
 
 
 def test_runtime_cache_is_scoped_to_parameter(monkeypatch):
@@ -641,9 +652,12 @@ def test_workflow_stages_are_ordered_and_chained(workflow):
     assert len(set(keys)) == len(keys), f"stages overwrite each other: {keys}"
 
 
-@pytest.mark.parametrize("workflow", ALL_WORKFLOWS)
+@pytest.mark.parametrize("workflow", ["recipe_card_workflow"])
 def test_workflow_reuses_agent_tools(workflow):
     """A workflow changes when tools run, not what they do.
+
+    Applies to a workflow that has an agent counterpart. The analytics digest
+    has none: its stages call the shared connectors directly.
 
     Duplicating a tool would let the two entry points drift apart, so every
     tool a stage uses must be the very object the agent exposes.

@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import UTC, datetime
+from typing import Literal
 
 from google.adk.integrations.parameter_manager.parameter_client import ParameterManagerClient
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -30,6 +32,29 @@ STAGE_INSTRUCTIONS_ENV = "STAGE_INSTRUCTIONS"
 MANAGED_PROJECT_ENV = "MANAGED_PROJECT"
 THINKING_LEVEL_ENV = "THINKING_LEVEL"
 TEMPERATURE_ENV = "TEMPERATURE"
+
+# Shared emailer. Any agent that sends mail reads these from its parameter;
+# the password itself stays in Secret Manager and only its name is here.
+EMAIL_SMTP_HOST_ENV = "EMAIL_SMTP_HOST"
+EMAIL_SMTP_PORT_ENV = "EMAIL_SMTP_PORT"
+EMAIL_SMTP_SECURITY_ENV = "EMAIL_SMTP_SECURITY"
+EMAIL_SMTP_USERNAME_ENV = "EMAIL_SMTP_USERNAME"
+EMAIL_SENDER_ENV = "EMAIL_SENDER"
+EMAIL_PASSWORD_SECRET_ENV = "EMAIL_PASSWORD_SECRET"  # noqa: S105 (a variable name)
+EMAIL_ALLOWED_DOMAINS_ENV = "EMAIL_ALLOWED_RECIPIENT_DOMAINS"
+DEFAULT_SMTP_PORT = 587
+
+# Daily analytics digest workflow.
+ANALYTICS_DIGEST_TABLE_ENV = "ANALYTICS_DIGEST_TABLE"
+ANALYTICS_DIGEST_RECIPIENTS_ENV = "ANALYTICS_DIGEST_RECIPIENTS"
+ANALYTICS_DIGEST_LOOKBACK_DAYS_ENV = "ANALYTICS_DIGEST_LOOKBACK_DAYS"
+DEFAULT_DIGEST_LOOKBACK_DAYS = 28
+DEFAULT_DIGEST_SUBJECT = "Daily analytics digest"
+
+# Deliberately strict: an address lands in a mail header, so anything that
+# could add a header or a second recipient is rejected rather than escaped.
+EMAIL_ADDRESS_PATTERN = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+TABLE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{4,61}[a-z0-9]\.[A-Za-z0-9_]+\.[A-Za-z0-9_$-]+$")
 
 # Reasoning depth for every model call. Unset leaves the model's own default,
 # which on Gemini 4 models is the main lever on cost, latency and answer
@@ -69,6 +94,115 @@ PARAMETER_VERSION_SEGMENT = "/versions/"
 LATEST_VERSION = "latest"
 
 
+def _email_address(value: str) -> str:
+    value = value.strip()
+    if not EMAIL_ADDRESS_PATTERN.fullmatch(value):
+        raise ValueError(f"'{value}' is not a plain email address.")
+    return value
+
+
+class EmailSettings(BaseModel):
+    """How the shared emailer reaches an SMTP server.
+
+    SMTP keeps the emailer independent of any one provider: Google Workspace's
+    relay, SendGrid, Mailgun and Amazon SES all accept it. Plain unencrypted
+    SMTP is not offered.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    smtp_host: str = Field(min_length=1)
+    smtp_port: int = Field(default=DEFAULT_SMTP_PORT, ge=1, le=65535)
+    security: Literal["starttls", "ssl"] = "starttls"
+    # Defaults to the sender, which is what most providers expect.
+    smtp_username: str | None = None
+    sender: str
+    # Secret Manager secret holding the SMTP password or API key, as a secret
+    # id in the runtime's project or a full projects/.../secrets/... name.
+    password_secret: str = Field(min_length=1)
+    # Empty allows any domain. Set it so that no configuration mistake or
+    # model output can send company data outside these domains.
+    allowed_recipient_domains: list[str] = Field(default_factory=list)
+
+    @field_validator("sender")
+    @classmethod
+    def validate_sender(cls, value: str) -> str:
+        return _email_address(value)
+
+    @field_validator("allowed_recipient_domains")
+    @classmethod
+    def normalize_domains(cls, value: list[str]) -> list[str]:
+        return [domain.strip().lower().lstrip("@") for domain in value if domain.strip()]
+
+
+class AnalyticsDigestSettings(BaseModel):
+    """What the daily analytics digest reads and who receives it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # project.dataset.table
+    table: str
+    recipients: list[str] = Field(min_length=1)
+    lookback_days: int = Field(default=DEFAULT_DIGEST_LOOKBACK_DAYS, ge=7, le=90)
+    subject_prefix: str = Field(default=DEFAULT_DIGEST_SUBJECT, min_length=1, max_length=80)
+
+    @field_validator("table")
+    @classmethod
+    def validate_table(cls, value: str) -> str:
+        value = value.strip()
+        if not TABLE_ID_PATTERN.fullmatch(value):
+            raise ValueError("table must be project.dataset.table.")
+        return value
+
+    @field_validator("recipients")
+    @classmethod
+    def validate_recipients(cls, value: list[str]) -> list[str]:
+        return [_email_address(address) for address in value]
+
+    @field_validator("subject_prefix")
+    @classmethod
+    def validate_subject(cls, value: str) -> str:
+        if "\n" in value or "\r" in value:
+            raise ValueError("subject_prefix must be a single line.")
+        return value.strip()
+
+
+def _csv(name: str) -> list[str]:
+    return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
+
+
+def email_settings_from_env() -> dict[str, object] | None:
+    """Email settings from the environment, or None when no host is set.
+
+    Used for local runs and to seed a new parameter, so both read one list.
+    """
+    host = os.getenv(EMAIL_SMTP_HOST_ENV, "").strip()
+    if not host:
+        return None
+    return {
+        "smtp_host": host,
+        "smtp_port": os.getenv(EMAIL_SMTP_PORT_ENV, "").strip() or DEFAULT_SMTP_PORT,
+        "security": os.getenv(EMAIL_SMTP_SECURITY_ENV, "").strip() or "starttls",
+        "smtp_username": os.getenv(EMAIL_SMTP_USERNAME_ENV, "").strip() or None,
+        "sender": os.getenv(EMAIL_SENDER_ENV, "").strip(),
+        "password_secret": os.getenv(EMAIL_PASSWORD_SECRET_ENV, "").strip(),
+        "allowed_recipient_domains": _csv(EMAIL_ALLOWED_DOMAINS_ENV),
+    }
+
+
+def analytics_digest_from_env() -> dict[str, object] | None:
+    """Digest settings from the environment, or None when no table is set."""
+    table = os.getenv(ANALYTICS_DIGEST_TABLE_ENV, "").strip()
+    if not table:
+        return None
+    return {
+        "table": table,
+        "recipients": _csv(ANALYTICS_DIGEST_RECIPIENTS_ENV),
+        "lookback_days": os.getenv(ANALYTICS_DIGEST_LOOKBACK_DAYS_ENV, "").strip()
+        or DEFAULT_DIGEST_LOOKBACK_DAYS,
+    }
+
+
 class RuntimeConfig(BaseModel):
     """Configuration that may change without rebuilding Agent Engine."""
 
@@ -105,6 +239,11 @@ class RuntimeConfig(BaseModel):
     # in, so pointing it elsewhere is a publish, not a redeploy; the identity
     # still needs Parameter Manager roles in that project.
     managed_project: str | None = Field(default=None, min_length=1)
+    # The shared emailer and the daily analytics digest. Absent for every
+    # entry that sends no mail; published, so recipients and the reporting
+    # table change without a redeploy.
+    email: EmailSettings | None = None
+    analytics_digest: AnalyticsDigestSettings | None = None
 
     @field_validator("model", "image_model", "instruction", "config_revision", "environment")
     @classmethod
@@ -186,6 +325,8 @@ def _local_payload() -> dict[str, object]:
         "thinking_level": os.getenv(THINKING_LEVEL_ENV, "").strip() or None,
         "temperature": os.getenv(TEMPERATURE_ENV, "").strip() or None,
         "managed_project": os.getenv(MANAGED_PROJECT_ENV, "").strip() or None,
+        "email": email_settings_from_env(),
+        "analytics_digest": analytics_digest_from_env(),
     }
 
 

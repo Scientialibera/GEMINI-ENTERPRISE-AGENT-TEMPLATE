@@ -393,6 +393,11 @@ def main() -> None:
     load_target_environment()
     # Resolve the authorization ID; registration does not read runtime settings.
     spec = get_agent_spec(args.agent)
+    if not spec.register_in_gemini_enterprise:
+        raise SystemExit(
+            f"{spec.display_name} is not registered in Gemini Enterprise: it runs on its "
+            "schedule, and registering it would let any app user start it."
+        )
     project_id, location, _ = require_deploy_environment(require_parameter=False, spec=spec)
 
     app_id = (args.app_id or os.getenv(APP_ENGINE_ID_ENV, "")).strip()

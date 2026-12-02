@@ -169,6 +169,88 @@ def _delegated_checks(agent_name: str, spec: AgentSpec, project_id: str) -> list
     return checks
 
 
+def _service_account_exists(project_id: str, email: str) -> bool:
+    result = run_gcloud(
+        ("iam", "service-accounts", "describe", email, f"--project={project_id}"), check=False
+    )
+    return result.returncode == 0
+
+
+def _table_exists(table: str) -> bool:
+    from google.api_core.exceptions import NotFound
+    from google.cloud import bigquery
+
+    try:
+        bigquery.Client(project=table.split(".", 1)[0]).get_table(table)
+    except NotFound:
+        return False
+    return True
+
+
+def _resource_checks(agent_name: str, spec: AgentSpec, project_id: str) -> list[Check]:
+    """APIs, data, secrets and the scheduler account this entry depends on."""
+    from iam.apply_agent_identity_iam import requested_secret_roles, requested_table_roles
+    from scheduling.scheduler import SCHEDULER_SERVICE_ACCOUNT_ENV, scheduler_service_account
+
+    checks: list[Check] = []
+    if spec.required_services:
+        missing = [
+            s
+            for s in missing_services(project_id, spec.required_services)
+            if s in spec.required_services
+        ]
+        if not missing:
+            checks.append(Check(agent_name, "entry APIs", OK))
+        elif creates_missing_apis():
+            checks.append(
+                Check(agent_name, "entry APIs", WARN, f"will enable {', '.join(missing)}")
+            )
+        else:
+            checks.append(Check(agent_name, "entry APIs", FAIL, f"disabled: {', '.join(missing)}"))
+
+    for table in requested_table_roles(spec):
+        try:
+            found = _table_exists(table)
+        except Exception as exc:  # Report rather than stop the remaining checks.
+            checks.append(Check(agent_name, "BigQuery table", FAIL, f"not readable: {exc}"))
+            continue
+        checks.append(
+            Check(agent_name, "BigQuery table", OK, table)
+            if found
+            else Check(agent_name, "BigQuery table", FAIL, f"{table} does not exist")
+        )
+
+    for secret_project, secret_id in requested_secret_roles(spec, project_id):
+        checks.append(
+            Check(agent_name, "secret", OK, f"{secret_project}/{secret_id}")
+            if _secret_exists(secret_project, secret_id)
+            else Check(
+                agent_name,
+                "secret",
+                FAIL,
+                f"{secret_id} is missing in {secret_project}; create it and add the value",
+            )
+        )
+
+    if spec.schedule is not None:
+        account = _attempt(agent_name, "scheduler account", scheduler_service_account)
+        if account:
+            checks.append(account)
+        else:
+            email = scheduler_service_account()
+            checks.append(
+                Check(agent_name, "scheduler account", OK, email)
+                if _service_account_exists(project_id, email)
+                else Check(
+                    agent_name,
+                    "scheduler account",
+                    FAIL,
+                    f"{SCHEDULER_SERVICE_ACCOUNT_ENV} names {email}, which does not exist",
+                )
+            )
+    return checks
+
+
 def agent_checks(agent_name: str, spec: AgentSpec, project_id: str, location: str) -> list[Check]:
     """Checks for one entry. Expects require_deploy_environment to have run for it."""
     settings = _attempt(agent_name, "settings", lambda: validate_agent_remote_environment(spec))
@@ -192,8 +274,11 @@ def agent_checks(agent_name: str, spec: AgentSpec, project_id: str, location: st
     else:
         checks.append(Check(agent_name, "runtime parameter", OK, f"{parameter} will be created"))
 
+    checks.extend(_resource_checks(agent_name, spec, project_id))
     if spec.uses_delegated_auth:
         checks.extend(_delegated_checks(agent_name, spec, project_id))
     else:
         checks.append(Check(agent_name, "authorization", SKIP, "uses its own Agent Identity"))
+    if not spec.register_in_gemini_enterprise:
+        checks.append(Check(agent_name, "registration", SKIP, "not published in Gemini Enterprise"))
     return checks

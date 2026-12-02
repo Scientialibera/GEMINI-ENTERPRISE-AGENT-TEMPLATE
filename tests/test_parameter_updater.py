@@ -160,9 +160,7 @@ def test_changed_approval_text_cannot_publish(tools):
     )
     assert "log_level" in preview["proposed_update"]
 
-    result = parameters.apply_parameter_update(
-        preview["change_id"], "A different update", context
-    )
+    result = parameters.apply_parameter_update(preview["change_id"], "A different update", context)
 
     assert result["status"] == "refused"
     assert fake.created == []

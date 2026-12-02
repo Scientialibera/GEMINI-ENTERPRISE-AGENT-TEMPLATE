@@ -42,6 +42,7 @@ pythonpath = [
   "agents/agents/parameter_updater/src",
   "agents/agents/recipe_card_agent/src",
   "agents/workflows/recipe_card_workflow/src",
+  "agents/workflows/analytics_digest_workflow/src",
 ]
 
 [tool.ruff]

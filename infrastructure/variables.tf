@@ -129,5 +129,18 @@ variable "required_services" {
     "secretmanager.googleapis.com",
     "serviceusage.googleapis.com",
     "storage.googleapis.com",
+    "bigquery.googleapis.com",
+    "cloudscheduler.googleapis.com",
   ]
+}
+
+variable "scheduler_service_account_id" {
+  description = <<-EOT
+    Account id for the service account Cloud Scheduler calls scheduled agents
+    as, such as "agent-scheduler". Null creates none. The account may query
+    Agent Engine runtimes in this project and nothing else; set its email as
+    SCHEDULER_SERVICE_ACCOUNT for the release scripts.
+  EOT
+  type        = string
+  default     = null
 }

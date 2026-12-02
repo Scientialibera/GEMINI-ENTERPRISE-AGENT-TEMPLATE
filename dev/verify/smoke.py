@@ -52,6 +52,13 @@ def smoke_test(
             SKIP,
             "its tools need a signed-in user's token; try it in Gemini Enterprise",
         )
+    if spec.schedule is not None:
+        return Check(
+            agent_name,
+            CHECK_NAME,
+            SKIP,
+            "runs on its schedule; a test message would run it for real",
+        )
     if not spec.smoke_test_prompt:
         return Check(agent_name, CHECK_NAME, SKIP, "no smoke_test_prompt in its AgentSpec")
     resource = find_resource_name(agent_name, project_id, location)

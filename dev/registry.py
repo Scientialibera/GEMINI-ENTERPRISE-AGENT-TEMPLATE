@@ -49,9 +49,24 @@ PARAMETER_VIEWER = "roles/parametermanager.parameterViewer"
 
 PARAMETER_VERSION_ADDER = "roles/parametermanager.parameterVersionAdder"
 
+SECRET_ACCESSOR = "roles/secretmanager.secretAccessor"  # noqa: S105 (a role name)
+
+BIGQUERY_SERVICE = "bigquery.googleapis.com"
+
+CLOUD_SCHEDULER_SERVICE = "cloudscheduler.googleapis.com"
+
+SECRET_MANAGER_SERVICE = "secretmanager.googleapis.com"  # noqa: S105 (an API name)
+
 # Sent to a deployed runtime after a release to prove it answers. Cheap on
 # purpose: it needs no tool, so it tests the runtime rather than a backend.
 DEFAULT_SMOKE_TEST_PROMPT = "In one sentence, what can you help me with?"
+
+
+def resolve_placeholder(value: str) -> str:
+    """Substitute a ${NAME} placeholder from the environment; empty when unset."""
+    if value.startswith("${") and value.endswith("}"):
+        return os.getenv(value[2:-1], "").strip()
+    return value.strip()
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,12 +82,56 @@ class BucketRoles:
 
     def resolved_bucket(self) -> str:
         """Return the bucket URI, substituting a ${NAME} placeholder."""
-        name = self.bucket
-        if name.startswith("${") and name.endswith("}"):
-            name = os.getenv(name[2:-1], "").strip()
+        name = resolve_placeholder(self.bucket)
         if not name:
             return ""
         return name if name.startswith(GCS_URI_PREFIX) else f"{GCS_URI_PREFIX}{name}"
+
+
+@dataclass(frozen=True, slots=True)
+class TableRoles:
+    """Roles this agent's identity needs on one BigQuery table.
+
+    Granting on the table rather than the dataset or project keeps a reader
+    to exactly the data it reports on. ``table`` is project.dataset.table or a
+    ${NAME} placeholder for one.
+    """
+
+    table: str
+    roles: tuple[str, ...]
+
+    def resolved_table(self) -> str:
+        return resolve_placeholder(self.table)
+
+
+@dataclass(frozen=True, slots=True)
+class SecretRoles:
+    """Roles this agent's identity needs on one Secret Manager secret.
+
+    ``secret`` is a secret id in the deployment project, a full
+    projects/.../secrets/... name, or a ${NAME} placeholder for either.
+    """
+
+    secret: str
+    roles: tuple[str, ...]
+
+    def resolved_secret(self) -> str:
+        return resolve_placeholder(self.secret)
+
+
+@dataclass(frozen=True, slots=True)
+class Schedule:
+    """Run an entry on a timetable through Cloud Scheduler.
+
+    The job calls the runtime as a dedicated service account, so a scheduled
+    entry needs no user and is never exposed in Gemini Enterprise to run one.
+    ``<PREFIX>_SCHEDULE_CRON`` and ``<PREFIX>_SCHEDULE_TIME_ZONE`` override the
+    timetable for one environment.
+    """
+
+    cron: str
+    time_zone: str
+    message: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +151,20 @@ class AgentSpec:
     # its tools require. The per-agent environment variables still override.
     agent_identity_project_roles: tuple[str, ...] = ()
     agent_identity_bucket_roles: tuple[BucketRoles, ...] = ()
+    agent_identity_table_roles: tuple[TableRoles, ...] = ()
+    agent_identity_secret_roles: tuple[SecretRoles, ...] = ()
+    # APIs this entry needs beyond the platform baseline. Preflight checks
+    # them and a sandbox enables them.
+    required_services: tuple[str, ...] = ()
+    # Run on a timetable rather than from chat.
+    schedule: Schedule | None = None
+    # False for an entry nobody should start from Gemini Enterprise, such as
+    # one that sends email on a schedule.
+    register_in_gemini_enterprise: bool = True
+    # Optional RuntimeConfig blocks seeded from the environment when the
+    # parameter is created, or added to it when missing. Values: "email",
+    # "analytics_digest".
+    seeded_settings: tuple[str, ...] = ()
     # Runtime environment this entry needs, beyond the shared forwarding list.
     # Declared here rather than in the environment because RUNTIME_ENV_KEYS is
     # one shared value per key: a flag left in .env.dev for one agent would be
@@ -375,6 +448,50 @@ AGENTS: dict[str, AgentSpec] = {
             "Which metric types does my project report?",
             "Are there any alert violations right now? List the last five incidents.",
             "Show CPU utilization for my VM instances over the last two hours.",
+        ),
+    ),
+    "analytics_digest_workflow": AgentSpec(
+        package_name="analytics-digest-workflow",
+        module="analytics_digest_workflow.workflow",
+        display_name="Daily Analytics Digest",
+        source_root=WORKFLOW_ROOT,
+        extra_packages=(
+            "agents/workflows/analytics_digest_workflow/src/analytics_digest_workflow",
+            "packages/gemini_shared/src/gemini_shared",
+        ),
+        # Seeds the email and analytics_digest blocks of a new parameter; after
+        # that they are published settings, edited live. The scheduler account
+        # is what Cloud Scheduler calls the runtime as.
+        required_remote_bootstrap_env=(
+            "ANALYTICS_DIGEST_TABLE",
+            "ANALYTICS_DIGEST_RECIPIENTS",
+            "EMAIL_SMTP_HOST",
+            "EMAIL_SENDER",
+            "EMAIL_PASSWORD_SECRET",
+            "SCHEDULER_SERVICE_ACCOUNT",
+        ),
+        # Runs as its own identity: a schedule has no signed-in user to borrow.
+        # It may run query jobs in this project, read the one table it reports
+        # on and read the one secret that holds the SMTP password.
+        agent_identity_project_roles=(BIGQUERY_JOB_USER,),
+        agent_identity_table_roles=(
+            TableRoles("${ANALYTICS_DIGEST_TABLE}", (BIGQUERY_DATA_VIEWER,)),
+        ),
+        agent_identity_secret_roles=(SecretRoles("${EMAIL_PASSWORD_SECRET}", (SECRET_ACCESSOR,)),),
+        required_services=(BIGQUERY_SERVICE, CLOUD_SCHEDULER_SERVICE, SECRET_MANAGER_SERVICE),
+        seeded_settings=("email", "analytics_digest"),
+        schedule=Schedule(
+            cron="0 7 * * *",
+            time_zone="Etc/UTC",
+            message="Send the daily analytics digest.",
+        ),
+        # Sends email to a fixed list, so it is started only by its schedule.
+        register_in_gemini_enterprise=False,
+        # Any message runs the whole pipeline, which sends the email.
+        smoke_test_prompt="",
+        registration_description=(
+            "Reads the daily channel metrics, compares the latest day with the recent "
+            "baseline and emails the insights to a configured list."
         ),
     ),
 }

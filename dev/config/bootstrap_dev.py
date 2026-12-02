@@ -12,6 +12,7 @@ import os
 from fixtures.bigquery_fixture import (
     BIGQUERY_API_SERVICE,
     bigquery_fixture_enabled,
+    prepare_analytics_fixture,
     prepare_bigquery_fixture,
 )
 from paths import ROOT
@@ -41,6 +42,11 @@ def main() -> None:
         print(f"BIGQUERY_FIXTURE_DATASET_CREATED={str(fixture.created_dataset).lower()}")
         print(f"BIGQUERY_FIXTURE_TABLE_CREATED={str(fixture.created_table).lower()}")
         print(f"BIGQUERY_FIXTURE_ROWS_SEEDED={fixture.seeded_rows}")
+    analytics = prepare_analytics_fixture(project_id, location) if fixture_enabled else None
+    if analytics is not None:
+        # The digest workflow reads this table; set ANALYTICS_DIGEST_TABLE to it.
+        print(f"ANALYTICS_FIXTURE_TABLE={analytics.table_id}")
+        print(f"ANALYTICS_FIXTURE_ROWS_SEEDED={analytics.seeded_rows}")
 
     # Per-agent parameters are resolved during deployment.
     if configured_value("CONFIG_PARAMETER"):

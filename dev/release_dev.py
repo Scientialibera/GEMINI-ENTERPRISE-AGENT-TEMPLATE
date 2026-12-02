@@ -15,6 +15,7 @@ from register.access_groups import prepare_access_group
 from register.group_config import group_config
 from register.register_agent import APP_ENGINE_ID_ENV, register_agent
 from registry import get_agent_spec
+from scheduling.scheduler import ensure_schedule
 
 ARTIFACTS_DIR = ROOT / "artifacts"
 
@@ -41,6 +42,8 @@ def release(agent_name: str, *, skip_register: bool = False) -> str:
     live settings and an existing registration, authorization or group is reused.
     """
     spec = get_agent_spec(agent_name)
+    # An entry nobody should start from chat is never published into the app.
+    skip_register = skip_register or not spec.register_in_gemini_enterprise
     project_id, location, staging_bucket = require_deploy_environment(spec=spec)
     app_id = os.getenv(APP_ENGINE_ID_ENV, "").strip()
     if not skip_register:
@@ -72,6 +75,10 @@ def release(agent_name: str, *, skip_register: bool = False) -> str:
 
         resource_name = deploy_agent(agent_name, project_id, location, staging_bucket, spec)
     print(f"REASONING_ENGINE={resource_name}")
+
+    if spec.schedule is not None:
+        print("STEP=schedule")
+        ensure_schedule(spec, project_id, location, resource_name)
 
     if skip_register:
         print("STEP=register skipped")

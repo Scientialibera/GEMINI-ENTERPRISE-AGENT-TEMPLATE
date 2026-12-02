@@ -197,8 +197,7 @@ def _approval_text(
     summary = "\n\n".join(sections)
     if len(summary) > APPROVAL_TEXT_LIMIT:
         summary = (
-            summary[: APPROVAL_TEXT_LIMIT - 48]
-            + "\n... (shortened; review the full diff in chat)"
+            summary[: APPROVAL_TEXT_LIMIT - 48] + "\n... (shortened; review the full diff in chat)"
         )
     return summary
 

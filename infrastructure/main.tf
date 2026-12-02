@@ -161,3 +161,31 @@ module "observability" {
 
   depends_on = [google_project_service.required]
 }
+
+# Cloud Scheduler starts scheduled agents, such as the daily analytics digest,
+# by calling their runtime as this account. It holds only the role needed to
+# query a runtime, and the people who release may attach it to a job.
+resource "google_service_account" "scheduler" {
+  count = var.scheduler_service_account_id == null ? 0 : 1
+
+  project      = var.project_id
+  account_id   = var.scheduler_service_account_id
+  display_name = "Agent scheduler"
+  description  = "Cloud Scheduler calls scheduled Agent Engine runtimes as this account."
+}
+
+resource "google_project_iam_member" "scheduler_runtime_caller" {
+  count = var.scheduler_service_account_id == null ? 0 : 1
+
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = "serviceAccount:${google_service_account.scheduler[0].email}"
+}
+
+resource "google_service_account_iam_member" "scheduler_act_as" {
+  for_each = var.scheduler_service_account_id == null ? toset([]) : var.developer_deployer_members
+
+  service_account_id = google_service_account.scheduler[0].name
+  role               = "roles/iam.serviceAccountUser"
+  member             = each.value
+}

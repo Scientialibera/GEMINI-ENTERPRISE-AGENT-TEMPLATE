@@ -10,7 +10,12 @@ from uuid import uuid4
 
 from gcp import run_gcloud as _run
 from gemini_shared.config.bootstrap import DEFAULT_BOOTSTRAP_MODEL, DEFAULT_PARAMETER_LOCATION
-from gemini_shared.config.runtime_config import DEFAULT_IMAGE_MODEL, DEFAULT_MAX_REFERENCE_IMAGES
+from gemini_shared.config.runtime_config import (
+    DEFAULT_IMAGE_MODEL,
+    DEFAULT_MAX_REFERENCE_IMAGES,
+    analytics_digest_from_env,
+    email_settings_from_env,
+)
 
 from config.environment import configured_value, deploy_target, env_bool, is_protected_target
 
@@ -233,10 +238,68 @@ def _publish_instruction(
     print(f"INSTRUCTION_PUBLISHED={revision}")
 
 
-def _create_runtime_parameter(project_id: str, parameter: str, location: str, prompt: str) -> None:
+# Optional settings blocks an entry may ask to have seeded from the environment.
+SEEDED_SETTINGS = {
+    "email": email_settings_from_env,
+    "analytics_digest": analytics_digest_from_env,
+}
+
+
+def seeded_settings(spec: AgentSpec | None) -> dict[str, object]:
+    """The blocks this entry declares, built from the environment and validated.
+
+    Validated here so a typo in a recipient or a table name stops the release
+    rather than reaching a runtime that would fail on its first scheduled run.
+    """
+    if spec is None:
+        return {}
+    from gemini_shared.config.runtime_config import AnalyticsDigestSettings, EmailSettings
+
+    models = {"email": EmailSettings, "analytics_digest": AnalyticsDigestSettings}
+    blocks: dict[str, object] = {}
+    for name in spec.seeded_settings:
+        if name not in SEEDED_SETTINGS:
+            raise SystemExit(f"{spec.package_name} asks to seed unknown settings '{name}'.")
+        raw = SEEDED_SETTINGS[name]()
+        if raw is None:
+            continue
+        try:
+            blocks[name] = models[name].model_validate(raw).model_dump()
+        except ValueError as exc:
+            raise SystemExit(f"Invalid {name} settings for {spec.package_name}: {exc}") from exc
+    return blocks
+
+
+def _publish_missing_settings(
+    project_id: str,
+    parameter: str,
+    location: str,
+    current: RuntimeConfig,
+    blocks: dict[str, object],
+) -> None:
+    """Add seeded blocks the live parameter lacks. Never overwrites a published one."""
+    config = current.model_dump()
+    missing = {name: value for name, value in blocks.items() if config.get(name) is None}
+    if not missing:
+        return
+    config.update(missing)
+    revision = f"settings-{'-'.join(sorted(missing))}-{uuid4().hex[:12]}".replace("_", "-")
+    config["config_revision"] = revision
+    _add_parameter_version(project_id, parameter, location, revision, json.dumps(config))
+    print(f"SETTINGS_PUBLISHED={','.join(sorted(missing))}")
+
+
+def _create_runtime_parameter(
+    project_id: str,
+    parameter: str,
+    location: str,
+    prompt: str,
+    blocks: dict[str, object] | None = None,
+) -> None:
     """Create the runtime parameter with initial settings and the agent's prompt."""
     payload = json.dumps(
-        {
+        (blocks or {})
+        | {
             "config_revision": "bootstrap-v1",
             "model": os.getenv("BOOTSTRAP_MODEL", "").strip() or DEFAULT_BOOTSTRAP_MODEL,
             "image_model": os.getenv("IMAGE_MODEL", "").strip() or DEFAULT_IMAGE_MODEL,
@@ -274,6 +337,7 @@ def ensure_runtime_parameter(project_id: str, spec: AgentSpec | None = None) -> 
     parameter = _real_env_value(CONFIG_PARAMETER_ENV)
     location = os.getenv(CONFIG_PARAMETER_LOCATION_ENV, "").strip() or DEFAULT_PARAMETER_LOCATION
     prompt = spec.read_prompt() if spec is not None else ""
+    blocks = seeded_settings(spec)
 
     from gemini_shared import get_runtime_config
 
@@ -286,7 +350,7 @@ def ensure_runtime_parameter(project_id: str, spec: AgentSpec | None = None) -> 
                 f"Default Credentials: {exc}. Correct {CONFIG_PARAMETER_ENV}, or re-run "
                 "`gcloud auth application-default login`."
             ) from exc
-        _create_runtime_parameter(project_id, parameter, location, prompt)
+        _create_runtime_parameter(project_id, parameter, location, prompt, blocks)
         try:
             get_runtime_config(force_refresh=True)
         except Exception as exc:
@@ -296,6 +360,8 @@ def ensure_runtime_parameter(project_id: str, spec: AgentSpec | None = None) -> 
     # Keep the other live settings when publishing a prompt change.
     if prompt and prompt != current.instruction:
         _publish_instruction(project_id, parameter, location, current, prompt)
+        current = get_runtime_config(force_refresh=True)
+    _publish_missing_settings(project_id, parameter, location, current, blocks)
 
 
 def prepare_dev_platform(
@@ -314,5 +380,6 @@ def prepare_dev_platform(
 def ensure_dev_prerequisites(
     project_id: str, location: str, staging_bucket: str, spec: AgentSpec | None = None
 ) -> None:
-    prepare_dev_platform(project_id, location, staging_bucket)
+    services = spec.required_services if spec is not None else ()
+    prepare_dev_platform(project_id, location, staging_bucket, additional_services=services)
     ensure_runtime_parameter(project_id, spec)

@@ -46,6 +46,7 @@ dev/
   config/              environment parsing and project preflight
   fixtures/            optional sample data for a dev sandbox
   verify/              read-only preflight checks and post-release smoke tests
+  scheduling/          Cloud Scheduler job for an entry that runs on a timetable
 ~~~
 
 | Script | Purpose |
@@ -87,6 +88,7 @@ publishing into an app.
 | verify/preflight.py | Read-only project and per-agent checks, including OAuth clients and secrets. |
 | verify/smoke.py | Send each deployed runtime one question and require a text answer. |
 | register/oauth.py | Resolve an agent's OAuth client from settings or a downloaded client JSON. |
+| scheduling/scheduler.py | Create or update the Cloud Scheduler job for an entry with a `schedule`. |
 
 Adding an entry to AGENTS in registry.py is what makes it visible to every script above,
 whether it is an agent or a workflow. Imports resolve against dev/, so a script in a

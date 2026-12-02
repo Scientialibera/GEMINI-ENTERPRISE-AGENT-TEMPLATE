@@ -142,6 +142,77 @@ def requested_storage_bucket_roles(spec: AgentSpec) -> dict[str, tuple[str, ...]
     return bindings
 
 
+TABLE_PATTERN = re.compile(r"^[a-z][a-z0-9-]{4,61}[a-z0-9]\.[A-Za-z0-9_]+\.[A-Za-z0-9_$-]+$")
+SECRET_NAME_PATTERN = re.compile(r"^projects/([^/]+)/secrets/([A-Za-z0-9_-]+)$")
+SECRET_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,255}$")
+
+
+def requested_table_roles(spec: AgentSpec) -> dict[str, tuple[str, ...]]:
+    """Table bindings declared by the spec. An unresolved placeholder is skipped."""
+    bindings: dict[str, tuple[str, ...]] = {}
+    for binding in spec.agent_identity_table_roles:
+        table = binding.resolved_table()
+        if not table:
+            continue
+        if not TABLE_PATTERN.fullmatch(table):
+            raise SystemExit(f"BigQuery table '{table}' must be project.dataset.table.")
+        bindings[table] = tuple(_validate_role(role) for role in binding.roles)
+    return bindings
+
+
+def secret_location(secret: str, project_id: str) -> tuple[str, str]:
+    """Return (project, secret id) for a secret id or a full secret name."""
+    secret = secret.split("/versions/")[0]
+    match = SECRET_NAME_PATTERN.fullmatch(secret)
+    if match:
+        return match.group(1), match.group(2)
+    if not SECRET_ID_PATTERN.fullmatch(secret):
+        raise SystemExit(f"'{secret}' is not a Secret Manager secret id or name.")
+    return project_id, secret
+
+
+def requested_secret_roles(
+    spec: AgentSpec, project_id: str
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Secret bindings declared by the spec, keyed by (project, secret id)."""
+    bindings: dict[tuple[str, str], tuple[str, ...]] = {}
+    for binding in spec.agent_identity_secret_roles:
+        secret = binding.resolved_secret()
+        if not secret:
+            continue
+        bindings[secret_location(secret, project_id)] = tuple(
+            _validate_role(role) for role in binding.roles
+        )
+    return bindings
+
+
+def grant_table_roles(table: str, principal: str, roles: tuple[str, ...]) -> bool:
+    """Add the principal to each role on one table, keeping every other binding.
+
+    The CLI has no table-level grant that accepts this principal form, so the
+    table's own IAM policy is read, extended and written back. Returns whether
+    anything changed.
+    """
+    from google.cloud import bigquery
+
+    client = bigquery.Client(project=table.split(".", 1)[0])
+    policy = client.get_iam_policy(table, requested_policy_version=3)
+    changed = False
+    for role in roles:
+        binding = next(
+            (b for b in policy.bindings if b["role"] == role and not b.get("condition")), None
+        )
+        if binding is None:
+            policy.bindings.append({"role": role, "members": {principal}})
+            changed = True
+        elif principal not in binding["members"]:
+            binding["members"] = set(binding["members"]) | {principal}
+            changed = True
+    if changed:
+        client.set_iam_policy(table, policy)
+    return changed
+
+
 def _organization_id(project_id: str) -> str | None:
     result = _run_gcloud(
         (
@@ -281,9 +352,13 @@ def apply_agent_identity_iam(
     """Add configured bindings. Existing grants are never revoked by this helper."""
     project_roles = requested_project_roles(spec)
     bucket_bindings = requested_storage_bucket_roles(spec)
+    table_bindings = requested_table_roles(spec)
+    secret_bindings = requested_secret_roles(spec, project_id)
     configured_identity = os.getenv(agent_identity_id_env(spec), "").strip()
 
-    if not project_roles and not bucket_bindings and not configured_identity:
+    if not (
+        project_roles or bucket_bindings or table_bindings or secret_bindings or configured_identity
+    ):
         print(
             f"AGENT_IDENTITY_IAM={agent_name}: no agent-specific bindings configured; "
             "existing grants are unchanged. This helper only adds permissions."
@@ -329,6 +404,27 @@ def apply_agent_identity_iam(
                 )
             )
             print(f"AGENT_IDENTITY_STORAGE_BINDING={bucket_uri}:{role}")
+
+    for table, roles in table_bindings.items():
+        grant_table_roles(table, principal, roles)
+        for role in roles:
+            print(f"AGENT_IDENTITY_TABLE_BINDING={table}:{role}")
+
+    for (secret_project, secret_id), roles in secret_bindings.items():
+        for role in roles:
+            _run_gcloud(
+                (
+                    "secrets",
+                    "add-iam-policy-binding",
+                    secret_id,
+                    f"--project={secret_project}",
+                    f"--member={principal}",
+                    f"--role={role}",
+                    "--condition=None",
+                    "--quiet",
+                )
+            )
+            print(f"AGENT_IDENTITY_SECRET_BINDING={secret_project}/{secret_id}:{role}")
 
     return principal
 

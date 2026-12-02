@@ -25,6 +25,7 @@ recipe card exists in both forms so the two can be compared directly.
 | Workflow | Purpose |
 |---|---|
 | recipe_card_workflow | The same card as a fixed pipeline: write the recipe, generate the images, render the deck. Takes a dish name and returns a link. |
+| analytics_digest_workflow | Every morning, compare yesterday's channel metrics with the recent baseline and email the insights. Runs on Cloud Scheduler, not from chat. See [below](#send-a-daily-analytics-digest). |
 
 The dev/ scripts deploy to dev, qa or prod. Each environment reads its own settings
 file, and qa and prod also require the project id on the command line. infrastructure/ contains the shared platform setup and baseline IAM, and is
@@ -592,6 +593,113 @@ previous run already published: point `render_deck` at a recipe payload whose im
 fields are the relative asset paths of an earlier run, convert the .pptx with LibreOffice and
 look at the pages. Nothing is generated, and the whole loop takes seconds.
 
+## Send a daily analytics digest
+
+`analytics_digest_workflow` runs every morning on Cloud Scheduler. It reads a
+BigQuery table of daily channel metrics, compares the latest day with the weeks
+before it, has the model write the insights and emails them to a fixed list.
+
+| Stage | Model | What it does |
+|---|---|---|
+| metrics_reader | No | Runs fixed SQL and computes every change against the baseline, the same weekday and the last three days. |
+| analyst | Yes | Ranks the changes by business impact and writes the insights into a fixed schema. |
+| digest_mailer | No | Sends the email through the shared emailer to the published recipients. |
+
+Only the middle stage uses a model, and it sees figures the code already
+computed. The stage that sends mail has no model, so nothing a model writes can
+change who receives the email or which server sends it.
+
+It works differently from the other entries in four ways.
+
+- **No user.** A schedule has no signed-in user, so the workflow runs as its own
+  Agent Identity. That identity may run query jobs, read the one table it reports
+  on and read the one secret that holds the SMTP password. The table and secret
+  grants are made on that table and that secret only.
+- **Not in Gemini Enterprise.** It is never registered, so no app user can make
+  it send mail. Releasing it creates or updates its Cloud Scheduler job instead.
+- **Retries are off.** A retried run could send the same email twice, so a failed
+  morning is simply missed and shows in the job's history.
+- **No smoke test.** Any message runs the whole pipeline and sends the email.
+
+### Set it up
+
+1. Seed the sample table. `config/bootstrap_dev.py` creates
+   `daily_channel_metrics` beside the orders fixture and prints its id. The rows
+   are made up but repeatable, with three stories planted for the digest to
+   find. Paid search conversions fall about 40% over the last three days while
+   traffic holds, email traffic more than doubles on the latest day, and organic
+   search grows steadily. Point it at a real table of the same shape later, or
+   change `DAILY_ROWS_SQL` in `metrics_reader.py` to read your own.
+2. Put the SMTP password or API key in Secret Manager. In a shared environment
+   add it to Terraform's `managed_secrets`. In a sandbox:
+
+   ~~~bash
+   gcloud secrets create smtp-password --replication-policy=automatic
+   printf '%s' '<password>' | gcloud secrets versions add smtp-password --data-file=-
+   ~~~
+
+3. Create the account Cloud Scheduler calls the runtime as. Terraform does it
+   when `scheduler_service_account_id` is set and outputs its email. In a sandbox:
+
+   ~~~bash
+   gcloud iam service-accounts create agent-scheduler --display-name="Agent scheduler"
+   gcloud projects add-iam-policy-binding <project> \
+     --member=serviceAccount:agent-scheduler@<project>.iam.gserviceaccount.com \
+     --role=roles/aiplatform.user
+   ~~~
+
+   Whoever releases also needs `roles/iam.serviceAccountUser` on that account.
+4. Fill in the settings in `dev/.env.<env>`:
+
+   ~~~text
+   ANALYTICS_DIGEST_TABLE=<project>.gemini_agent_template_dev.daily_channel_metrics
+   ANALYTICS_DIGEST_RECIPIENTS=analytics-team@example.com
+   EMAIL_SMTP_HOST=smtp.example.com
+   EMAIL_SENDER=digest@example.com
+   EMAIL_PASSWORD_SECRET=smtp-password
+   EMAIL_ALLOWED_RECIPIENT_DOMAINS=example.com
+   SCHEDULER_SERVICE_ACCOUNT=agent-scheduler@<project>.iam.gserviceaccount.com
+   ~~~
+
+5. Release it.
+
+   ~~~bash
+   uv run --group dev python dev/run.py all --agent analytics_digest_workflow
+   ~~~
+
+   The preflight checks the APIs, the table, the secret and the scheduler account
+   before anything changes. The release grants the table and secret access,
+   creates the job and seeds the `email` and `analytics_digest` settings into the
+   workflow's parameter.
+
+To send one now rather than wait for the morning:
+
+~~~bash
+gcloud scheduler jobs run analytics-digest-workflow-schedule --location=<region>
+~~~
+
+The job runs at 07:00 UTC. `ANALYTICS_DIGEST_WORKFLOW_SCHEDULE_CRON` and
+`ANALYTICS_DIGEST_WORKFLOW_SCHEDULE_TIME_ZONE` move it for one environment.
+
+### Change it without redeploying
+
+Recipients, the table, the lookback window, the subject line and the SMTP
+settings are published settings in the workflow's parameter, so the Prompt
+Manager can change them and the next run uses them. A release never overwrites
+them. It only adds a block the parameter is missing. The analyst's
+instruction can be replaced live through `stage_instructions.analyst`.
+
+### The shared emailer
+
+`gemini_shared.connectors.emailer` is for any agent that sends mail. It speaks
+SMTP with STARTTLS or implicit TLS and never plain text, so it works with the
+Google Workspace relay, SendGrid, Mailgun or Amazon SES. It reads the password
+from Secret Manager at send time under the caller's own identity and never
+returns it. It refuses an address outside `allowed_recipient_domains` when that
+list is set, and it accepts only plain addresses, so neither a recipient nor a
+subject can add a header. An agent that uses it adds `google-cloud-secret-manager`
+to its dependencies and a `SecretRoles` grant to its `AgentSpec`.
+
 ## Manage configuration
 
 | Setting | Location | How a change takes effect |
@@ -814,7 +922,7 @@ agents/workflows/<workflow>/
 packages/gemini_shared/src/gemini_shared/
   auth/                      delegated credential provider and token readers
   config/                    bootstrap settings, live cache, callbacks and status tool
-  connectors/                shared Google Cloud clients and tools, such as the BigQuery reader
+  connectors/                shared clients and tools: BigQuery reader, emailer, secrets
   limits/                    request, retry and compaction plugin
   media/                     batched image generation with pacing and retries
   runtime/                   shared model and application factories

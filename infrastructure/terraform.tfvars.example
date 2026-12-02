@@ -46,3 +46,7 @@ agent_identity_project_roles = null
 # Covers every Agent Engine runtime in the project, grouped by runtime id.
 log_bucket_id      = null
 log_retention_days = 90
+
+# Service account Cloud Scheduler calls scheduled agents as. Leave null when
+# no agent runs on a schedule.
+# scheduler_service_account_id = "agent-scheduler"
