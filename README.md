@@ -814,7 +814,7 @@ agents/workflows/<workflow>/
 packages/gemini_shared/src/gemini_shared/
   auth/                      delegated credential provider and token readers
   config/                    bootstrap settings, live cache, callbacks and status tool
-  connectors/                shared Google Cloud clients
+  connectors/                shared Google Cloud clients and tools, such as the BigQuery reader
   limits/                    request, retry and compaction plugin
   media/                     batched image generation with pacing and retries
   runtime/                   shared model and application factories

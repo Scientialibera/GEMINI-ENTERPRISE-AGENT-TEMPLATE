@@ -215,23 +215,34 @@ def test_runtime_ttl_reload_and_last_good(monkeypatch, caplog):
 
 
 def test_nested_bigquery_serialization_and_delegated_client(monkeypatch):
-    module = importlib.import_module("auth_reference_agent.tools.bigquery_query")
+    module = importlib.import_module("gemini_shared.connectors.bigquery")
     value = {"nested": [{"date": datetime.date(2026, 1, 1), "amount": decimal.Decimal("2.5")}]}
-    assert json.loads(json.dumps(module._json_safe(value)))["nested"][0]["date"] == "2026-01-01"
+    assert json.loads(json.dumps(module.json_safe(value)))["nested"][0]["date"] == "2026-01-01"
     client = Mock()
     monkeypatch.setattr(module.bigquery, "Client", client)
     credential = AuthCredential(
         auth_type=AuthCredentialTypes.OAUTH2,
         oauth2=OAuth2Auth(access_token=secrets.token_urlsafe(16)),
     )
-    module._delegated_client(credential)
+    module.delegated_client(credential, "test-project")
     assert isinstance(client.call_args.kwargs["credentials"], module.OAuth2Credentials)
+    assert client.call_args.kwargs["project"] == "test-project"
     client.return_value.query.return_value.result.return_value = [
         {"amount": decimal.Decimal("2.5")}
     ]
-    result = asyncio.run(module.query_bigquery(credential, "SELECT 2.5 AS amount"))
+    tool = module.delegated_bigquery_tool(project_id="test-project", authorization_id="authz")
+    result = asyncio.run(tool.func(credential, "SELECT 2.5 AS amount"))
     assert result["rows"] == [{"amount": 2.5}]
     client.return_value.query.return_value.result.assert_called_once_with(max_results=100)
+
+
+def test_agent_binds_the_shared_bigquery_reader():
+    """The agent keeps its tool name; the reader itself lives in gemini_shared."""
+    from gemini_shared.connectors.bigquery import delegated_bigquery_tool
+
+    module = importlib.import_module("auth_reference_agent.tools.bigquery_query")
+    assert module.bigquery_query_tool.name == "query_bigquery"
+    assert module.delegated_bigquery_tool is delegated_bigquery_tool
 
 
 def test_model_callback(monkeypatch):
