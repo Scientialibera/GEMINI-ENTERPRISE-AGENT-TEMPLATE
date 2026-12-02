@@ -16,6 +16,7 @@ from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
 from ..config.bootstrap import get_bootstrap_settings
+from ..config.runtime_agent import apply_generation_settings
 from ..config.runtime_config import (
     TOOL_LOGGING_ARGUMENT_KEYS,
     TOOL_LOGGING_FULL,
@@ -126,10 +127,15 @@ class RuntimeLimitsPlugin(BasePlugin):
     async def before_model_callback(
         self, *, callback_context: CallbackContext, llm_request: LlmRequest
     ) -> None:
-        """Limit transport retries independently from the agent's model-call count."""
+        """Apply the live model, generation settings and transport retry limit.
+
+        Runs for every model call, workflow stages included, so a published
+        thinking level or temperature reaches agents that set no callback.
+        """
         del callback_context
         settings = get_runtime_config()
         llm_request.model = settings.model
+        apply_generation_settings(llm_request, settings)
         options = llm_request.config.http_options or types.HttpOptions()
         llm_request.config.http_options = options.model_copy(
             update={"retry_options": types.HttpRetryOptions(attempts=settings.max_attempts)}

@@ -11,9 +11,10 @@ import argparse
 import os
 
 from config.bootstrap import ensure_dev_prerequisites
+from config.environment import deploy_target
 from config.settings import (
-    load_environment,
-    require_dev_environment,
+    load_target_environment,
+    require_deploy_environment,
     validate_agent_remote_environment,
 )
 from iam.apply_agent_identity_iam import apply_agent_identity_iam
@@ -42,7 +43,7 @@ def deploy_agent(
         remote = client.agent_engines.create(
             agent=app,
             config={
-                "display_name": f"{spec.display_name} [dev]",
+                "display_name": f"{spec.display_name} [{deploy_target()}]",
                 **deployment_config(spec, staging_bucket, extra_packages),
                 "identity_type": types.IdentityType.AGENT_IDENTITY,
             },
@@ -63,9 +64,9 @@ def main() -> None:
     args = parser.parse_args()
 
     os.chdir(ROOT)
-    load_environment(".env.dev")
+    load_target_environment()
     spec = get_agent_spec(args.agent)
-    project_id, location, staging_bucket = require_dev_environment(spec=spec)
+    project_id, location, staging_bucket = require_deploy_environment(spec=spec)
     ensure_dev_prerequisites(project_id, location, staging_bucket, spec)
 
     resource_name = deploy_agent(args.agent, project_id, location, staging_bucket, spec)

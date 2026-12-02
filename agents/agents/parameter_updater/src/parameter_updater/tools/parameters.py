@@ -93,7 +93,7 @@ def list_runtime_parameters() -> dict[str, object]:
     """List the parameters in the managed project and summarise each one.
 
     Reports, per parameter, whether it is an agent runtime configuration, its
-    live version and revision, model and instruction length. Parameters that
+    live version and revision, model, thinking level and instruction length. Parameters that
     are not runtime configurations are listed but cannot be edited here.
     """
     project = _target_project()
@@ -119,6 +119,8 @@ def list_runtime_parameters() -> dict[str, object]:
         if config is not None:
             entry["config_revision"] = config["config_revision"]
             entry["model"] = config["model"]
+            # Absent means the model's own default reasoning depth.
+            entry["thinking_level"] = config.get("thinking_level", "model default")
             entry["instruction_chars"] = len(str(config["instruction"]))
         entry["editable"] = config is not None and not _is_self(project, parameter)
         parameters.append(entry)
@@ -213,7 +215,7 @@ def preview_parameter_update(
     Args:
         parameter: The parameter ID, for example `basic-assistant-config`.
         changes_json: A JSON object of the fields to set, merged over the live
-            version, for example `{"model": "gemini-3.7-flash"}` or
+            version, for example `{"model": "gemini-4-hydrogen"}` or
             `{"instruction": "<the complete new instruction>"}`. The
             instruction is replaced whole, so send its full text. Other fields
             keep their live values.

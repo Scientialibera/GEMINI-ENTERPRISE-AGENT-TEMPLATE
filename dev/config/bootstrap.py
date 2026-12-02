@@ -12,7 +12,7 @@ from gcp import run_gcloud as _run
 from gemini_shared.config.bootstrap import DEFAULT_BOOTSTRAP_MODEL, DEFAULT_PARAMETER_LOCATION
 from gemini_shared.config.runtime_config import DEFAULT_IMAGE_MODEL, DEFAULT_MAX_REFERENCE_IMAGES
 
-from config.environment import configured_value, env_bool
+from config.environment import configured_value, deploy_target, env_bool, is_protected_target
 
 if TYPE_CHECKING:
     from gemini_shared.config.runtime_config import RuntimeConfig
@@ -74,9 +74,14 @@ def require_gcloud_auth() -> None:
 
 
 def ensure_project(project_id: str) -> None:
-    if _exists(("projects", "describe", project_id, "--format=value(projectId)")):
+    if project_exists(project_id):
         return
 
+    if is_protected_target():
+        raise SystemExit(
+            f"Project '{project_id}' does not exist or is not visible. A {deploy_target()} "
+            "project belongs to foundation IaC and is never created by these scripts."
+        )
     if not env_bool(CREATE_PROJECT_ENV, False):
         raise SystemExit(
             f"Project '{project_id}' does not exist or is not visible. "
@@ -109,10 +114,8 @@ def ensure_project(project_id: str) -> None:
     )
 
 
-def ensure_required_services(
-    project_id: str,
-    additional_services: Sequence[str] = (),
-) -> None:
+def missing_services(project_id: str, additional_services: Sequence[str] = ()) -> tuple[str, ...]:
+    """Required APIs not yet enabled in the project. Changes nothing."""
     services = tuple(dict.fromkeys((*REQUIRED_DEV_SERVICES, *additional_services)))
     result = _run(
         (
@@ -124,11 +127,18 @@ def ensure_required_services(
         )
     )
     enabled = {line.strip() for line in result.stdout.splitlines() if line.strip()}
-    missing = tuple(service for service in services if service not in enabled)
+    return tuple(service for service in services if service not in enabled)
+
+
+def ensure_required_services(
+    project_id: str,
+    additional_services: Sequence[str] = (),
+) -> None:
+    missing = missing_services(project_id, additional_services)
     if not missing:
         return
 
-    if not env_bool(ENABLE_APIS_ENV, True):
+    if not creates_missing_apis():
         raise SystemExit(
             "Required APIs are disabled: "
             f"{', '.join(missing)}. Enable them or set {ENABLE_APIS_ENV}=true."
@@ -145,19 +155,19 @@ def ensure_required_services(
     )
 
 
+def project_exists(project_id: str) -> bool:
+    return _exists(("projects", "describe", project_id, "--format=value(projectId)"))
+
+
+def staging_bucket_exists(project_id: str, bucket_uri: str) -> bool:
+    return _exists(("storage", "buckets", "describe", bucket_uri, f"--project={project_id}"))
+
+
 def ensure_staging_bucket(project_id: str, location: str, bucket_uri: str) -> None:
-    if _exists(
-        (
-            "storage",
-            "buckets",
-            "describe",
-            bucket_uri,
-            f"--project={project_id}",
-        )
-    ):
+    if staging_bucket_exists(project_id, bucket_uri):
         return
 
-    if not env_bool(CREATE_STAGING_BUCKET_ENV, True):
+    if not creates_missing_staging_bucket():
         raise SystemExit(
             f"Staging bucket '{bucket_uri}' is missing. Create it or set "
             f"{CREATE_STAGING_BUCKET_ENV}=true."
@@ -176,6 +186,14 @@ def ensure_staging_bucket(project_id: str, location: str, bucket_uri: str) -> No
             "--quiet",
         )
     )
+
+
+def creates_missing_apis() -> bool:
+    return env_bool(ENABLE_APIS_ENV, not is_protected_target())
+
+
+def creates_missing_staging_bucket() -> bool:
+    return env_bool(CREATE_STAGING_BUCKET_ENV, not is_protected_target())
 
 
 def _parameter_client(location: str) -> ParameterManagerClient:
@@ -228,7 +246,7 @@ def _create_runtime_parameter(project_id: str, parameter: str, location: str, pr
                 or os.getenv("AGENT_INSTRUCTION", "").strip()
                 or "You are a helpful enterprise assistant. Answer concisely."
             ),
-            "environment": os.getenv("ENVIRONMENT", "dev").strip() or "dev",
+            "environment": os.getenv("ENVIRONMENT", "").strip() or deploy_target(),
             "log_level": "INFO",
         }
     )

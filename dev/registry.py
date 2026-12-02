@@ -6,11 +6,16 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from config.environment import deploy_target
 from gemini_shared.config.bootstrap import AUTHORIZATION_ID_ENV
 from gemini_shared.mcp.mcp_google_cloud import BIGQUERY, CLOUD_MONITORING
 from paths import ROOT
 
-ENVIRONMENT_LABEL = "dev"
+# Every entry lives under one agents/ folder, split by kind. A workflow deploys
+# exactly like an agent, so the folder is the only thing that tells them apart.
+AGENT_ROOT = "agents/agents"
+
+WORKFLOW_ROOT = "agents/workflows"
 
 GCS_URI_PREFIX = "gs://"
 
@@ -43,6 +48,10 @@ BIGQUERY_DATA_VIEWER = "roles/bigquery.dataViewer"
 PARAMETER_VIEWER = "roles/parametermanager.parameterViewer"
 
 PARAMETER_VERSION_ADDER = "roles/parametermanager.parameterVersionAdder"
+
+# Sent to a deployed runtime after a release to prove it answers. Cheap on
+# purpose: it needs no tool, so it tests the runtime rather than a backend.
+DEFAULT_SMOKE_TEST_PROMPT = "In one sentence, what can you help me with?"
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,10 +103,13 @@ class AgentSpec:
     registration_description: str = ""
     invocation_description: str = ""
     starter_prompts: tuple[str, ...] = ()
+    # Message the post-release smoke test sends. Empty skips the test, for an
+    # entry where any message runs expensive work.
+    smoke_test_prompt: str = DEFAULT_SMOKE_TEST_PROMPT
     # Directory holding this entry's source. A workflow is deployed exactly like
     # an agent — same runtime, same identity, same parameter — so it differs
     # only in where its package lives and in what it composes internally.
-    source_root: str = "agents"
+    source_root: str = AGENT_ROOT
 
     @property
     def config_parameter_id(self) -> str:
@@ -117,7 +129,7 @@ class AgentSpec:
     @property
     def oauth_client_name(self) -> str:
         """Suggested OAuth client name in the console."""
-        return f"{self.display_name} ({ENVIRONMENT_LABEL})"
+        return f"{self.display_name} ({deploy_target()})"
 
     @property
     def oauth_client_id_env(self) -> str:
@@ -166,7 +178,7 @@ AGENTS: dict[str, AgentSpec] = {
         module="basic_assistant.agent",
         display_name="Basic Assistant",
         extra_packages=(
-            "agents/basic_assistant/src/basic_assistant",
+            "agents/agents/basic_assistant/src/basic_assistant",
             "packages/gemini_shared/src/gemini_shared",
         ),
         registration_description=(
@@ -185,7 +197,7 @@ AGENTS: dict[str, AgentSpec] = {
         module="parameter_updater.agent",
         display_name="Parameter Updater",
         extra_packages=(
-            "agents/parameter_updater/src/parameter_updater",
+            "agents/agents/parameter_updater/src/parameter_updater",
             "packages/gemini_shared/src/gemini_shared",
         ),
         # Project-wide because Parameter Manager has no per-parameter IAM. Render
@@ -203,7 +215,7 @@ AGENTS: dict[str, AgentSpec] = {
         starter_prompts=(
             "List the agent configurations in this project.",
             "Show the Basic Assistant's live instruction and its recent versions.",
-            "Switch the Recipe Card Agent's model to gemini-3.7-flash.",
+            "Switch the Recipe Card Agent's model to gemini-4-argon.",
         ),
     ),
     "auth_reference_agent": AgentSpec(
@@ -211,7 +223,7 @@ AGENTS: dict[str, AgentSpec] = {
         module="auth_reference_agent.agent",
         display_name="Auth Reference Agent",
         extra_packages=(
-            "agents/auth_reference_agent/src/auth_reference_agent",
+            "agents/agents/auth_reference_agent/src/auth_reference_agent",
             "packages/gemini_shared/src/gemini_shared",
         ),
         required_remote_bootstrap_env=(AUTHORIZATION_ID_ENV,),
@@ -236,7 +248,7 @@ AGENTS: dict[str, AgentSpec] = {
         required_remote_bootstrap_env=("RECIPE_CARD_BUCKET",),
         display_name="Recipe Card Agent",
         extra_packages=(
-            "agents/recipe_card_agent/src/recipe_card_agent",
+            "agents/agents/recipe_card_agent/src/recipe_card_agent",
             "packages/recipe_cards/src/recipe_cards",
             "packages/gemini_shared/src/gemini_shared",
         ),
@@ -270,9 +282,12 @@ AGENTS: dict[str, AgentSpec] = {
         module="recipe_card_workflow.workflow",
         required_remote_bootstrap_env=("RECIPE_CARD_BUCKET",),
         display_name="Recipe Card Workflow",
-        source_root="workflows",
+        source_root=WORKFLOW_ROOT,
+        # Every message runs the whole pipeline, image generation included, so
+        # a smoke test would produce a recipe card on each release.
+        smoke_test_prompt="",
         extra_packages=(
-            "workflows/recipe_card_workflow/src/recipe_card_workflow",
+            "agents/workflows/recipe_card_workflow/src/recipe_card_workflow",
             "packages/recipe_cards/src/recipe_cards",
             "packages/gemini_shared/src/gemini_shared",
         ),
@@ -306,7 +321,7 @@ AGENTS: dict[str, AgentSpec] = {
         module="bigquery_mcp_agent.agent",
         display_name="BigQuery MCP Agent",
         extra_packages=(
-            "agents/bigquery_mcp_agent/src/bigquery_mcp_agent",
+            "agents/agents/bigquery_mcp_agent/src/bigquery_mcp_agent",
             "packages/gemini_shared/src/gemini_shared",
         ),
         required_remote_bootstrap_env=(AUTHORIZATION_ID_ENV,),
@@ -331,7 +346,7 @@ AGENTS: dict[str, AgentSpec] = {
         module="monitoring_mcp_agent.agent",
         display_name="Monitoring MCP Agent",
         extra_packages=(
-            "agents/monitoring_mcp_agent/src/monitoring_mcp_agent",
+            "agents/agents/monitoring_mcp_agent/src/monitoring_mcp_agent",
             "packages/gemini_shared/src/gemini_shared",
         ),
         required_remote_bootstrap_env=(AUTHORIZATION_ID_ENV,),
