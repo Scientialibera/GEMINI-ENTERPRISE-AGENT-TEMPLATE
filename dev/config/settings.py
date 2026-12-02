@@ -14,14 +14,18 @@ from gemini_shared.config.bootstrap import (
 )
 from paths import DEV_DIR
 
-from .environment import configured_value
+from .environment import (
+    CONFIRM_PROJECT_ENV,
+    DEPLOY_TARGET_ENV,
+    configured_value,
+    deploy_target,
+    is_protected_target,
+)
 
 if TYPE_CHECKING:
     from registry import AgentSpec
 
 GCS_URI_PREFIX = "gs://"
-
-DEV_ENVIRONMENT = "dev"
 
 STAGING_BUCKET_ENV = "DEV_STAGING_BUCKET"
 
@@ -54,20 +58,48 @@ def load_environment(filename: str) -> None:
         load_dotenv(path, override=False)
 
 
+def environment_file() -> str:
+    """Name of the settings file for the selected environment, under dev/."""
+    return f".env.{deploy_target()}"
+
+
+def select_target(target: str | None, confirm_project: str | None = None) -> None:
+    """Apply command-line choices; an unset flag leaves the shell's value."""
+    if target:
+        os.environ[DEPLOY_TARGET_ENV] = target
+    if confirm_project:
+        os.environ[CONFIRM_PROJECT_ENV] = confirm_project
+    deploy_target()
+
+
+def load_target_environment() -> str:
+    """Load dev/.env.<target> for the environment DEPLOY_TARGET selects."""
+    target = deploy_target()
+    load_environment(environment_file())
+    return target
+
+
 def is_missing_or_placeholder(name: str) -> bool:
     return not configured_value(name)
 
 
-def require_dev_environment(
+def require_deploy_environment(
     *,
     require_parameter: bool = True,
     spec: AgentSpec | None = None,
 ) -> tuple[str, str, str]:
+    """Resolve the target's project, region and staging bucket, or refuse.
+
+    The settings file must agree with the selected target, so a dev file can
+    never be used to release into qa or prod by mistake. A shared target also
+    requires the project to be named again on the command line.
+    """
+    target = deploy_target()
     environment = os.getenv(ENVIRONMENT_ENV, "").strip().lower()
-    if environment != DEV_ENVIRONMENT:
+    if environment != target:
         raise SystemExit(
-            f"Refusing remote deployment: {ENVIRONMENT_ENV} must be exactly "
-            f"'{DEV_ENVIRONMENT}'. Shared QA/prod deployment belongs to Terraform."
+            f"Refusing remote deployment: {ENVIRONMENT_ENV} must be exactly '{target}' "
+            f"when {DEPLOY_TARGET_ENV}={target}. Check dev/{environment_file()}."
         )
 
     # Resolve per-agent defaults before building the runtime environment.
@@ -85,7 +117,8 @@ def require_dev_environment(
     missing = [name for name in required if is_missing_or_placeholder(name)]
     if missing:
         raise SystemExit(
-            f"Missing required dev settings: {', '.join(missing)}. Fill them in dev/.env.dev."
+            f"Missing required {target} settings: {', '.join(missing)}. "
+            f"Fill them in dev/{environment_file()}."
         )
 
     project_id = os.environ[PROJECT_ENV].strip()
@@ -93,6 +126,13 @@ def require_dev_environment(
     staging_bucket = os.environ[STAGING_BUCKET_ENV].strip()
     if not staging_bucket.startswith(GCS_URI_PREFIX):
         raise SystemExit(f"{STAGING_BUCKET_ENV} must be a {GCS_URI_PREFIX} bucket URI.")
+    if is_protected_target():
+        confirmed = os.getenv(CONFIRM_PROJECT_ENV, "").strip()
+        if confirmed != project_id:
+            raise SystemExit(
+                f"Refusing {target} deployment: confirm the project by passing "
+                f"--confirm-project {project_id} (or setting {CONFIRM_PROJECT_ENV})."
+            )
     return project_id, location, staging_bucket
 
 
@@ -114,7 +154,7 @@ def runtime_env(spec: AgentSpec | None = None) -> dict[str, str]:
     scoped to that entry. The environment is applied last so a single run can
     still override a declared value.
     """
-    # require_dev_environment must resolve per-agent defaults first.
+    # require_deploy_environment must resolve per-agent defaults first.
     declared = dict(spec.runtime_env) if spec else {}
     forwarded = {
         key: os.environ[key] for key in RUNTIME_ENV_KEYS if not is_missing_or_placeholder(key)

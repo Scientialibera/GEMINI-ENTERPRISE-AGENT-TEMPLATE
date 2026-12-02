@@ -2,7 +2,7 @@
 
 Use this guide when the downstream service must act as the person using Gemini
 Enterprise. This is delegated OAuth, not merely forwarding an SSO identity claim.
-Start from `agents/bigquery_mcp_agent`, then change the service-specific pieces.
+Start from `agents/agents/bigquery_mcp_agent`, then change the service-specific pieces.
 Do not implement a second token provider or deployment path.
 
 ## Establish the service contract

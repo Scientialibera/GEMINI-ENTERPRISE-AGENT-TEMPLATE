@@ -195,7 +195,7 @@ wheels = [
 [[package]]
 name = "auth-reference-agent"
 version = "0.1.0"
-source = { editable = "agents/auth_reference_agent" }
+source = { editable = "agents/agents/auth_reference_agent" }
 dependencies = [
     { name = "gemini-shared" },
     { name = "google-auth" },
@@ -227,7 +227,7 @@ wheels = [
 [[package]]
 name = "basic-assistant"
 version = "0.1.0"
-source = { editable = "agents/basic_assistant" }
+source = { editable = "agents/agents/basic_assistant" }
 dependencies = [
     { name = "gemini-shared" },
 ]
@@ -238,7 +238,7 @@ requires-dist = [{ name = "gemini-shared", editable = "packages/gemini_shared" }
 [[package]]
 name = "bigquery-mcp-agent"
 version = "0.1.0"
-source = { editable = "agents/bigquery_mcp_agent" }
+source = { editable = "agents/agents/bigquery_mcp_agent" }
 dependencies = [
     { name = "gemini-shared", extra = ["mcp"] },
 ]
@@ -1451,7 +1451,7 @@ wheels = [
 [[package]]
 name = "monitoring-mcp-agent"
 version = "0.1.0"
-source = { editable = "agents/monitoring_mcp_agent" }
+source = { editable = "agents/agents/monitoring_mcp_agent" }
 dependencies = [
     { name = "gemini-shared", extra = ["mcp"] },
 ]
@@ -1697,7 +1697,7 @@ wheels = [
 [[package]]
 name = "parameter-updater"
 version = "0.1.0"
-source = { editable = "agents/parameter_updater" }
+source = { editable = "agents/agents/parameter_updater" }
 dependencies = [
     { name = "gemini-shared" },
 ]
@@ -2192,7 +2192,7 @@ wheels = [
 [[package]]
 name = "recipe-card-agent"
 version = "0.1.0"
-source = { editable = "agents/recipe_card_agent" }
+source = { editable = "agents/agents/recipe_card_agent" }
 dependencies = [
     { name = "gemini-shared" },
     { name = "recipe-cards" },
@@ -2207,7 +2207,7 @@ requires-dist = [
 [[package]]
 name = "recipe-card-workflow"
 version = "0.1.0"
-source = { editable = "workflows/recipe_card_workflow" }
+source = { editable = "agents/workflows/recipe_card_workflow" }
 dependencies = [
     { name = "gemini-shared" },
     { name = "recipe-cards" },

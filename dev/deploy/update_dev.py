@@ -12,8 +12,8 @@ import os
 
 from config.bootstrap import ensure_dev_prerequisites
 from config.settings import (
-    load_environment,
-    require_dev_environment,
+    load_target_environment,
+    require_deploy_environment,
     validate_agent_remote_environment,
 )
 from iam.apply_agent_identity_iam import apply_agent_identity_iam
@@ -58,9 +58,9 @@ def main() -> None:
     args = parser.parse_args()
 
     os.chdir(ROOT)
-    load_environment(".env.dev")
+    load_target_environment()
     spec = get_agent_spec(args.agent)
-    project_id, location, staging_bucket = require_dev_environment(spec=spec)
+    project_id, location, staging_bucket = require_deploy_environment(spec=spec)
     load_resource_name(args.agent, project_id, location)
     ensure_dev_prerequisites(project_id, location, staging_bucket, spec)
 

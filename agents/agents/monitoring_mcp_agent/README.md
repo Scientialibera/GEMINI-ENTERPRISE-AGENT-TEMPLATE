@@ -107,7 +107,7 @@ sys.argv=['register_agent.py','--agent','monitoring_mcp_agent']; main()"
 Deployment alone touches no OAuth resource, and the runtime stays invisible in
 Gemini Enterprise until registration creates its listing. `register_agent.py` is
 run as a module above because executing it as a file shadows the standard
-library's `http` package; see [dev/README](../../dev/README.md#running-a-step-script-directly).
+library's `http` package; see [dev/README](../../../dev/README.md#running-a-step-script-directly).
 
 Confirm the authorization requests the read-only scope before asking a user to
 consent — it records its scopes when created:

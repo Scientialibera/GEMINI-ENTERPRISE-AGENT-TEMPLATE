@@ -64,10 +64,10 @@ def test_wrong_runtime_is_rejected_before_update_client(monkeypatch, scoped_stat
 
 def test_release_rejects_wrong_scope_before_preflight(monkeypatch, scoped_state):
     monkeypatch.setattr(sys, "argv", ["release_dev.py", "--agent", "basic_assistant"])
-    monkeypatch.setattr(release_dev, "load_environment", lambda _: None)
+    monkeypatch.setattr(release_dev, "load_target_environment", lambda *a: None)
     monkeypatch.setattr(
         release_dev,
-        "require_dev_environment",
+        "require_deploy_environment",
         lambda **kwargs: ("other-project", "us-central1", "gs://staging"),
     )
     monkeypatch.setenv("DEV_REASONING_ENGINE", RESOURCE)
@@ -82,10 +82,10 @@ def test_release_resolves_saved_state_after_new_project_preflight(monkeypatch, t
     monkeypatch.setattr(
         sys, "argv", ["release_dev.py", "--agent", "basic_assistant", "--skip-register"]
     )
-    monkeypatch.setattr(release_dev, "load_environment", lambda _: None)
+    monkeypatch.setattr(release_dev, "load_target_environment", lambda *a: None)
     monkeypatch.setattr(
         release_dev,
-        "require_dev_environment",
+        "require_deploy_environment",
         lambda **kwargs: ("new-project", "us-central1", "gs://staging"),
     )
     preflight = Mock()

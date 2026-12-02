@@ -18,13 +18,13 @@ from paths import ROOT
 
 from config.bootstrap import ensure_runtime_parameter, prepare_dev_platform
 from config.environment import configured_value
-from config.settings import load_environment, require_dev_environment
+from config.settings import load_target_environment, require_deploy_environment
 
 
 def main() -> None:
     os.chdir(ROOT)
-    load_environment(".env.dev")
-    project_id, location, staging_bucket = require_dev_environment(require_parameter=False)
+    load_target_environment()
+    project_id, location, staging_bucket = require_deploy_environment(require_parameter=False)
 
     fixture_enabled = bigquery_fixture_enabled()
     additional_services = (BIGQUERY_API_SERVICE,) if fixture_enabled else ()

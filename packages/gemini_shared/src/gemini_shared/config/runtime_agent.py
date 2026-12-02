@@ -9,8 +9,9 @@ from google.adk.agents.callback_context import CallbackContext
 from google.adk.agents.readonly_context import ReadonlyContext
 from google.adk.models.llm_request import LlmRequest
 from google.adk.utils.instructions_utils import inject_session_state
+from google.genai import types
 
-from .runtime_config import get_runtime_config
+from .runtime_config import RuntimeConfig, get_runtime_config
 
 
 def runtime_instruction(readonly_context: ReadonlyContext) -> str:
@@ -48,10 +49,36 @@ def stage_instruction(
     return resolve
 
 
+def apply_generation_settings(llm_request: LlmRequest, settings: RuntimeConfig) -> None:
+    """Apply the live thinking level and temperature to one model request.
+
+    An unset field leaves the request as the agent built it, so an agent's
+    own choices (for example ``include_thoughts``) survive and a parameter
+    without these fields changes nothing.
+    """
+    if settings.thinking_level is None and settings.temperature is None:
+        return
+    config = llm_request.config
+    if settings.thinking_level is not None:
+        thinking = config.thinking_config or types.ThinkingConfig()
+        # A thinking level and a token budget are alternatives: the API
+        # rejects a request carrying both, so the published level wins.
+        config.thinking_config = thinking.model_copy(
+            update={
+                "thinking_level": types.ThinkingLevel[settings.thinking_level.upper()],
+                "thinking_budget": None,
+            }
+        )
+    if settings.temperature is not None:
+        config.temperature = settings.temperature
+
+
 def apply_runtime_model(
     callback_context: CallbackContext,
     llm_request: LlmRequest,
 ) -> None:
-    """Set the model on each request from the current runtime configuration."""
+    """Set the model and generation settings on each request from the runtime configuration."""
     del callback_context
-    llm_request.model = get_runtime_config().model
+    settings = get_runtime_config()
+    llm_request.model = settings.model
+    apply_generation_settings(llm_request, settings)

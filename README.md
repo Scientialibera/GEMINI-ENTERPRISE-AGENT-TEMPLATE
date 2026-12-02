@@ -18,7 +18,7 @@ recipe card exists in both forms so the two can be compared directly.
 | basic_assistant | Answer questions and report the active runtime settings. |
 | auth_reference_agent | Read Cloud Storage with Agent Identity and query BigQuery with the user's delegated token. |
 | bigquery_mcp_agent | Explore BigQuery through Google's managed MCP server using the user's delegated token. |
-| monitoring_mcp_agent | Inspect Cloud Monitoring metrics, alerts and dashboards through Google's managed MCP server using the user's delegated token. See its [README](agents/monitoring_mcp_agent/README.md). |
+| monitoring_mcp_agent | Inspect Cloud Monitoring metrics, alerts and dashboards through Google's managed MCP server using the user's delegated token. See its [README](agents/agents/monitoring_mcp_agent/README.md). |
 | recipe_card_agent | Write a recipe, generate its photography and publish a PowerPoint recipe card to Cloud Storage. |
 | parameter_updater | Inspect and change other agents' live model, prompt and limits in Parameter Manager, with a previewed diff and explicit confirmation before each publish. See [below](#parameter-updater). |
 
@@ -26,8 +26,8 @@ recipe card exists in both forms so the two can be compared directly.
 |---|---|
 | recipe_card_workflow | The same card as a fixed pipeline: write the recipe, generate the images, render the deck. Takes a dish name and returns a link. |
 
-The dev/ scripts target development projects and require ENVIRONMENT=dev for remote
-operations. infrastructure/ contains the shared platform setup and baseline IAM, and is
+The dev/ scripts deploy to dev, qa or prod. Each environment reads its own settings
+file, and qa and prod also require the project id on the command line. infrastructure/ contains the shared platform setup and baseline IAM, and is
 unchanged by adding an agent or a workflow. Deployment
 never grants IAM to the caller itself. An optional per-agent IAM helper can apply
 explicitly configured roles to the exact Agent Identity after its runtime exists, but
@@ -170,6 +170,55 @@ The preflight creates a missing runtime parameter and publishes changes to promp
 It can also enable missing APIs and create a staging bucket; both controls default to
 enabled. Project creation is disabled by default. Check the
 [developer controls](dev/README.md#sandbox-controls) before using a shared project.
+
+### Release every agent in one command
+
+`dev/run.py` chains the steps for every agent and workflow in the registry, or only
+the ones named with `--agent`. It has four modes.
+
+| Mode | What it does |
+|---|---|
+| `check` | Read-only preflight of the project and each agent. Changes nothing. |
+| `deploy` | Releases each entry in turn and stops at the first failure. |
+| `test` | Asks each deployed runtime one cheap question and requires a text answer. |
+| `all` | Runs the check, deploys only if nothing failed, then runs the smoke tests. |
+
+~~~bash
+uv run --group dev python dev/run.py check
+uv run --group dev python dev/run.py all
+uv run --group dev python dev/run.py all --agent basic_assistant --agent recipe_card_agent
+~~~
+
+Every step is safe to rerun. A saved runtime is updated rather than recreated, an
+existing parameter keeps its live settings, and an existing authorization, registration
+or access group is reused. A run that stopped part way is finished by running the same
+command again. Each agent starts from a clean copy of the environment, so one agent's
+parameter or authorization name never leaks into the next.
+
+The smoke test skips agents whose tools need a signed-in user's token, because a
+deployment machine has no such token. Try those in Gemini Enterprise. It also skips any
+entry whose `AgentSpec` sets `smoke_test_prompt=""`, which the recipe workflow does
+because every message runs its full image pipeline.
+
+### Release to qa and prod
+
+Every remote script takes `--env dev|qa|prod` and reads `dev/.env.<env>`. Copy
+`dev/.env.shared.example` to `dev/.env.qa` or `dev/.env.prod` for the shared ones.
+The settings file must say the same environment in `ENVIRONMENT`, so a dev file can
+never be used to release into prod by mistake. qa and prod also require the project id
+again on the command line.
+
+~~~bash
+uv run --group dev python dev/run.py check --env prod --confirm-project <prod-project-id>
+uv run --group dev python dev/run.py all --env prod --confirm-project <prod-project-id>
+~~~
+
+qa and prod are treated as shared projects. The scripts never create the project there
+or grant the baseline Agent Identity roles, since both belong to Terraform. They check
+the APIs and the staging bucket and refuse to continue when either is missing, unless
+`DEV_ENABLE_REQUIRED_APIS` or `DEV_CREATE_STAGING_BUCKET_IF_MISSING` is set to true in
+that file. Runtimes, parameters, OAuth client files and saved state are all kept apart
+per project and per environment.
 
 ### Permissions and setup ownership
 
@@ -330,6 +379,13 @@ BIGQUERY_MCP_AGENT_OAUTH_CLIENT_SECRET=<initial-secret>
 `<AGENT>_OAUTH_CLIENT_ID` overrides that agent's map entry. Variable prefixes use the
 package name in uppercase with hyphens replaced by underscores.
 
+Instead of copying the id and secret by hand, save the JSON the console offers when the
+client is created as `dev/.oauth/<env>/<agent>.json`, for example
+`dev/.oauth/dev/bigquery_mcp_agent.json`. Registration reads the id and secret from it
+and refuses a file that is not a Web application client or is missing either redirect
+URI above. Settings in the `.env` file win over the file. The `.oauth/` folder is
+ignored by Git, and once the secret is in Secret Manager the file can be deleted.
+
 ~~~bash
 uv run --group dev python -c "import sys; sys.path.insert(0,'dev'); \
 from register.register_agent import main; \
@@ -385,7 +441,7 @@ Some scopes need more than the project owner:
   authorize. This is an org-level change and is outside this repository.
 - A managed MCP service may document a **broader scope than its read-only tools need**.
   Record the divergence in the agent README and request the narrower scope; do not widen
-  it silently. See [monitoring_mcp_agent](agents/monitoring_mcp_agent/README.md).
+  it silently. See [monitoring_mcp_agent](agents/agents/monitoring_mcp_agent/README.md).
 
 An agent in *Testing* also needs its users listed under **Audience → Test users**, or
 consent fails with `access_denied` no matter which scopes are configured.
@@ -569,9 +625,19 @@ versions/latest. RuntimeConfig rejects unknown fields and invalid values.
   "max_model_calls_per_request": 100,
   "context_compaction_threshold_tokens": 100000,
   "tool_call_logging": "off",
+  "thinking_level": null,
+  "temperature": null,
   "managed_project": null
 }
 ~~~
+
+`thinking_level` (`minimal`, `low`, `medium` or `high`) and `temperature` (0–2) apply to
+every model call the agent makes, workflow stages included. Leave them null to keep the
+model's own defaults. On Gemini 4 models the thinking level is the main lever on cost,
+latency and answer quality, so it can be raised for one agent that needs deeper
+reasoning without touching the others. A published level replaces any thinking budget
+an agent set in code; whether its thoughts are shown is still the agent's choice. Local
+equivalents are `THINKING_LEVEL` and `TEMPERATURE`.
 
 `managed_project` is read only by parameter_updater and names the project whose
 parameters it manages; leave it unset elsewhere. The updater never writes it, or any
@@ -626,7 +692,7 @@ parameter version to change live settings without redeploying code.
 
 ### Prompt source
 
-Edit `agents/<agent>/prompt.md` to maintain the prompt in version control. Deployment
+Edit `agents/agents/<agent>/prompt.md` to maintain the prompt in version control. Deployment
 compares it with the live instruction and publishes a version if they differ, retaining
 the other settings. Prompt files are outside src/ and excluded from the runtime archive.
 
@@ -732,14 +798,14 @@ not forwarded into the runtime environment.
 ## Repository layout
 
 ~~~text
-agents/<agent>/
+agents/agents/<agent>/
   prompt.md                  version-controlled instruction
   pyproject.toml             agent dependencies and wheel settings
   src/<agent>/
     agent.py                 construct the Agent and AdkApp
     config.py                resolve bootstrap settings
     tools/                   tool implementations and shared-tool exports
-workflows/<workflow>/
+agents/workflows/<workflow>/
   pyproject.toml             workflow dependencies and wheel settings
   src/<workflow>/
     workflow.py              compose the stages into a SequentialAgent and AdkApp
@@ -824,7 +890,7 @@ For a Google-managed MCP using the signed-in user's OAuth token, follow the
 [delegated MCP contributor guide](docs/adding-delegated-mcp-agent.md). Start from
 `bigquery_mcp_agent` for that case; the steps below describe the general scaffold.
 
-1. Copy agents/basic_assistant/. Rename the package directory, project name in
+1. Copy agents/agents/basic_assistant/. Rename the package directory, project name in
    pyproject.toml and wheel path. Set a stable agent name in agent.py.
 2. Write prompt.md. Keep instructions specific to the task and available tools.
 3. Add tools under tools/ and export them from tools/__init__.py. Keep tool logic
@@ -918,8 +984,8 @@ An ADK workflow is deployed exactly like an agent: the same runtime, the same Ag
 Identity and the same Parameter Manager entry. Registration additionally creates
 the native wrapper. The source layout differs as follows.
 
-1. It lives under `workflows/` rather than `agents/`, and its `AgentSpec` sets
-   `source_root="workflows"`. That field is the only registry change a workflow needs.
+1. It lives under `agents/workflows/` rather than `agents/agents/`, and its `AgentSpec` sets
+   `source_root=WORKFLOW_ROOT`. That field is the only registry change a workflow needs.
 2. Its root object is a composition — `SequentialAgent`, `ParallelAgent` or
    `LoopAgent` — rather than a single `Agent` holding tools.
 

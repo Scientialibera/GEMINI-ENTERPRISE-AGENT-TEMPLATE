@@ -5,7 +5,7 @@ permission on both the native wrapper and its ADK backend. Existing workflow
 graphs and schedules are preserved. Disabled wrappers require a state review;
 if a wrapper remains private after sharing, publish it before retrying verification.
 
-Entries with `source_root="workflows"` deploy their Python pipeline to Agent Engine.
+Entries under `agents/workflows/` (`source_root=WORKFLOW_ROOT`) deploy their Python pipeline to Agent Engine.
 Registration then creates two Gemini Enterprise resources:
 
 - **Recipe Card Workflow Backend** is the ADK registration required by the reference node.

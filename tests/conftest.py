@@ -37,7 +37,7 @@ requires_symlinks = pytest.mark.skipif(
 @pytest.fixture(autouse=True)
 def offline_environment(monkeypatch):
     for name in list(os.environ):
-        if name.startswith(("DEV_", "CONFIG_", "GEMINI_", "GOOGLE_CLOUD_")):
+        if name.startswith(("DEV_", "CONFIG_", "GEMINI_", "GOOGLE_CLOUD_", "DEPLOY_", "CONFIRM_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test-project")
     monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")

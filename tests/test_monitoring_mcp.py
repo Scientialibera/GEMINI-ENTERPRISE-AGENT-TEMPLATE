@@ -171,7 +171,7 @@ def test_environment_still_overrides_a_declared_runtime_value(monkeypatch):
 def test_package_ships_without_the_other_mcp_agent():
     """Each archive carries one entry point plus the shared package."""
     spec = registry.get_agent_spec(AGENT)
-    assert f"agents/{AGENT}/src/{AGENT}" in spec.extra_packages
+    assert f"agents/agents/{AGENT}/src/{AGENT}" in spec.extra_packages
     assert not [path for path in spec.extra_packages if "bigquery_mcp_agent" in path]
 
 

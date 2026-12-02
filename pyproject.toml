@@ -5,8 +5,8 @@ requires-python = ">=3.12"
 
 [tool.uv.workspace]
 members = [
-  "agents/*",
-  "workflows/*",
+  "agents/agents/*",
+  "agents/workflows/*",
   "packages/*",
 ]
 
@@ -35,13 +35,13 @@ pythonpath = [
   "dev",
   "packages/gemini_shared/src",
   "packages/recipe_cards/src",
-  "agents/basic_assistant/src",
-  "agents/auth_reference_agent/src",
-  "agents/bigquery_mcp_agent/src",
-  "agents/monitoring_mcp_agent/src",
-  "agents/parameter_updater/src",
-  "agents/recipe_card_agent/src",
-  "workflows/recipe_card_workflow/src",
+  "agents/agents/basic_assistant/src",
+  "agents/agents/auth_reference_agent/src",
+  "agents/agents/bigquery_mcp_agent/src",
+  "agents/agents/monitoring_mcp_agent/src",
+  "agents/agents/parameter_updater/src",
+  "agents/agents/recipe_card_agent/src",
+  "agents/workflows/recipe_card_workflow/src",
 ]
 
 [tool.ruff]
